@@ -17,15 +17,15 @@ pub fn main() !void {
     const difficulty: u8 = 40;
     try mySudoku.generate(difficulty);
 
-    std.debug.print("Generiertes Rätsel ({d} leere Felder):\n", .{difficulty});
+    std.debug.print("Generiertes Raetsel ({d} leere Felder):\n", .{difficulty});
     mySudoku.print();
 
     // 4. Den Solver drüberlaufen lassen
-    std.debug.print("\nLöse Sudoku...\n", .{});
+    std.debug.print("\nLoese Sudoku...\n", .{});
     const solved = try mySudoku.solve();
 
     if (solved) {
-        std.debug.print("\nLösung gefunden:\n", .{});
+        std.debug.print("\nLoesung gefunden:\n", .{});
         mySudoku.print();
 
         // 5. Vergleich mit der internen Lösung (Golden Solution)
@@ -40,14 +40,14 @@ pub fn main() !void {
         }
 
         if (match) {
-            std.debug.print("\nERFOLG: Die Lösung stimmt mit der Goldenen Lösung überein!\n", .{});
+            std.debug.print("\nERFOLG: Die Loesung stimmt mit der Goldenen Loesung ueberein!\n", .{});
         } else {
-            std.debug.print("\nFEHLER: Die Lösung weicht von der Goldenen Lösung ab!\n", .{});
+            std.debug.print("\nFEHLER: Die Loesung weicht von der Goldenen Loesung ab!\n", .{});
         }
 
         // 6. Test der History-Länge
         std.debug.print("Anzahl der Rechenschritte (History): {d}\n", .{mySudoku.history.items.len});
     } else {
-        std.debug.print("\nKonnte keine Lösung finden. (Sollte bei korrektem Generator nicht passieren!)\n", .{});
+        std.debug.print("\nKonnte keine Loesung finden. (Sollte bei korrektem Generator nicht passieren!)\n", .{});
     }
 }

@@ -26,7 +26,7 @@ pub const Sudoku = struct {
             .cells = [_][9]u8{[_]u8{0} ** 9} ** 9,
             .solution = [_][9]u8{[_]u8{0} ** 9} ** 9,
             .allocator = allocator,
-            .history = std.ArrayList(Move){},
+            .history = std.ArrayList(Move).init(allocator),
             .prng = std.Random.DefaultPrng.init(seed),
         };
     }
@@ -76,15 +76,16 @@ pub const Sudoku = struct {
                         if (self.isValid(row, col, val)) {
                             self.cells[row][col] = val;
 
-                            //Zug Speichern
-                            try self.history.append(self.allocator, .{ .row = row, .col = col, .value = val });
+                            // Zug Speichern (Korrektur: self.allocator entfernt)
+                            try self.history.append(.{ .row = row, .col = col, .value = val });
 
                             //Rekursion
                             if (try self.solve()) return true;
 
                             //Backtracking
                             self.cells[row][col] = 0;
-                            try self.history.append(self.allocator, .{ .row = row, .col = col, .value = 0 });
+                            // Zug Speichern (Korrektur: self.allocator entfernt)
+                            try self.history.append(.{ .row = row, .col = col, .value = 0 });
                         }
                     }
                     return false; //Keine Lösung gefunden
@@ -169,7 +170,8 @@ pub const Sudoku = struct {
     }
 
     pub fn deinit(self: *Sudoku) void {
-        self.history.deinit(self.allocator);
+        // Korrektur: Klammern leer lassen!
+        self.history.deinit();
     }
 };
 
