@@ -1,5 +1,5 @@
 const std = @import("std");
-const sudoku = @import("sudoku.zig").Sudoku;
+const Sudoku = @import("sudoku.zig").Sudoku;
 
 pub fn main() !void {
     //Speicherverwltung initialisieren
@@ -8,7 +8,7 @@ pub fn main() !void {
     const allocator = gpa.allocator();
 
     //Sudoku erstellen
-    var mySudoku = sudoku.init(allocator);
+    var mySudoku = Sudoku.init(allocator);
 
     //Werte setzen
     mySudoku.setCell(0, 0, 5);
