@@ -5,10 +5,10 @@ pub fn main() !void {
     //Speicherverwltung initialisieren
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     defer _ = gpa.deinit();
-    const allocater = gpa.allocator();
+    const allocator = gpa.allocator();
 
     //Sudoku erstellen
-    var mySudoku = sudoku.init(allocater);
+    var mySudoku = sudoku.init(allocator);
 
     //Werte setzen
     mySudoku.setCell(0, 0, 5);
