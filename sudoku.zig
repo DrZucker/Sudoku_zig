@@ -10,17 +10,24 @@ pub const Sudoku = struct {
     //Spielfeld
     cells: [9][9]u8,
 
+    solution: [9][9]u8,
+
     //Alocator falls dynamisches Speichern gebraucht wird
     allocator: std.mem.Allocator,
 
     history: std.ArrayList(Move),
 
+    prng: std.Random.DefaultPrng,
+
     //Konstruktor
     pub fn init(allocator: std.mem.Allocator) Sudoku {
+        const seed = @as(u64, @intCast(std.time.timestamp())); // Aktuelle Zeit als Seed für Zufallsgenerator
         return .{
             .cells = [_][9]u8{[_]u8{0} ** 9} ** 9,
+            .solution = [_][9]u8{[_]u8{0} ** 9} ** 9,
             .allocator = allocator,
-            .history = std.ArrayList(Move).init(allocator),
+            .history = std.ArrayList(Move){},
+            .prng = std.Random.DefaultPrng.init(seed),
         };
     }
 
@@ -70,14 +77,14 @@ pub const Sudoku = struct {
                             self.cells[row][col] = val;
 
                             //Zug Speichern
-                            try self.history.append(.{ .row = row, .col = col, .value = val });
+                            try self.history.append(self.allocator, .{ .row = row, .col = col, .value = val });
 
                             //Rekursion
                             if (try self.solve()) return true;
 
                             //Backtracking
                             self.cells[row][col] = 0;
-                            try self.history.append(.{ .row = row, .col = col, .value = 0 });
+                            try self.history.append(self.allocator, .{ .row = row, .col = col, .value = 0 });
                         }
                     }
                     return false; //Keine Lösung gefunden
@@ -85,6 +92,70 @@ pub const Sudoku = struct {
             }
         }
         return true; //Alle Felder sind belegt
+    }
+
+    pub fn fillRandom(self: *Sudoku) !bool {
+        for (0..9) |row| {
+            for (0..9) |col| {
+                if (self.cells[row][col] == 0) {
+                    var nums = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+                    // Mische die Zahlen zufällig
+                    self.prng.random().shuffle(u8, &nums);
+
+                    for (nums) |num| {
+                        if (self.isValid(row, col, num)) {
+                            self.cells[row][col] = num;
+                            if (try self.fillRandom()) return true;
+                            self.cells[row][col] = 0;
+                        }
+                    }
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    pub fn generate(self: *Sudoku, difficulty: u8) !void {
+        var valid_generator = false;
+        while (!valid_generator) {
+
+            //Feld leeren
+            self.cells = [_][9]u8{[_]u8{0} ** 9} ** 9;
+
+            //Gitter füllen
+            _ = try self.fillRandom();
+
+            self.solution = self.cells;
+            const copy = self.solution;
+
+            //Felder entfernen
+            var removed: u8 = 0;
+            while (removed < difficulty) {
+                const row = self.prng.random().intRangeLessThan(usize, 0, 9);
+                const col = self.prng.random().intRangeLessThan(usize, 0, 9);
+
+                if (self.cells[row][col] != 0) {
+                    self.cells[row][col] = 0;
+                    removed += 1;
+                }
+            }
+
+            //Testen ob der Algorithmus die selbe Lösung bekommt
+            var test_sudoku = Sudoku.init(self.allocator);
+            defer test_sudoku.deinit();
+            test_sudoku.cells = self.cells;
+
+            if (try test_sudoku.solve()) {
+                if (isGridEqual(test_sudoku.cells, copy)) {
+                    valid_generator = true;
+                }
+            }
+        }
+    }
+
+    pub fn checkInput(self: *Sudoku, row: usize, col: usize, input: u8) bool {
+        return self.solution[row][col] == input;
     }
 
     //Ausgabe für den Anfang
@@ -98,6 +169,17 @@ pub const Sudoku = struct {
     }
 
     pub fn deinit(self: *Sudoku) void {
-        self.history.deinit();
+        self.history.deinit(self.allocator);
     }
 };
+
+fn isGridEqual(grid1: [9][9]u8, grid2: [9][9]u8) bool {
+    for (0..9) |row| {
+        for (0..9) |col| {
+            if (grid1[row][col] != grid2[row][col]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
