@@ -1,11 +1,11 @@
 .{
-    .name = .sudoku, // Punkt vor dem Namen, keine Anführungszeichen
+    .name = .sudoku,
     .version = "0.1.0",
-    .fingerprint = 0x5cef6ae5d35e7c53,
+    .fingerprint = 0x5cef6ae53bd23530,
     .dependencies = .{
         .raylib_zig = .{
             .url = "https://github.com/Not-Nik/raylib-zig/archive/devel.tar.gz",
-            .hash = "raylib_zig-5.6.0-dev-KE8REPE1BQChb1aqFIBZFfA6gyqq8mpQQ3it3g5xSGuJ",
+            .hash = "1220a16f56aa14805915f03a832aaaf26a504378adde0e71486b8955709b8666eb83",
         },
     },
     .paths = .{
