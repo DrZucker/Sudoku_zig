@@ -2,11 +2,11 @@ const std = @import("std");
 const Sudoku = @import("sudoku.zig").Sudoku;
 const ray = @import("raylib");
 
-const GameState = enum { Menu, DifficultySelect, Playing, Settings };
+const GameState = enum { Menu, DifficultySelect, Playing, Settings, Win, GameOver };
 
 pub fn main() !void {
     const screenWidth = 600;
-    const screenHeight = 750;
+    const screenHeight = 800;
     ray.initWindow(screenWidth, screenHeight, "Zig Sudoku Pro");
     defer ray.closeWindow();
     ray.setTargetFPS(60);
@@ -18,13 +18,15 @@ pub fn main() !void {
     var game = Sudoku.init(allocator);
     defer game.deinit();
 
-    // Zustands-Variablen
     var currentState = GameState.Menu;
     var noteMode = false;
     var highlightScope = true;
     var highlightSameNumbers = true;
     var selectedRow: usize = 0;
     var selectedCol: usize = 0;
+
+    var maxLives: i32 = 3;
+    var currentLives: i32 = 3;
 
     while (!ray.windowShouldClose()) {
         const mousePos = ray.getMousePosition();
@@ -33,15 +35,22 @@ pub fn main() !void {
         ray.beginDrawing();
         ray.clearBackground(ray.Color.ray_white);
 
+        // --- ZENTRIERUNGS-LOGIK ---
+        const cellSize = 60;
+        const gridWidth = cellSize * 9;
+        const offsetX = (screenWidth - gridWidth) / 2; // Horizontal zentrieren
+        const offsetY = 120; // Genug Platz für HUD oben
+
         switch (currentState) {
-            // --- HAUPTMENÜ ---
             .Menu => {
                 ray.drawText("SUDOKU", 180, 100, 60, ray.Color.black);
-                if (drawButton("Neues Spiel", 200, 250, 200, 50, mousePos, clicked)) currentState = .DifficultySelect;
+                if (drawButton("Neues Spiel", 200, 250, 200, 50, mousePos, clicked)) {
+                    currentLives = if (maxLives == 0) 999 else maxLives;
+                    currentState = .DifficultySelect;
+                }
                 if (drawButton("Einstellungen", 200, 320, 200, 50, mousePos, clicked)) currentState = .Settings;
             },
 
-            // --- SCHWIERIGKEIT ---
             .DifficultySelect => {
                 ray.drawText("Schwierigkeit", 180, 80, 35, ray.Color.black);
                 const diffs = [_][:0]const u8{ "Beginner", "Leicht", "Medium", "Schwer", "Experte" };
@@ -50,35 +59,41 @@ pub fn main() !void {
                 for (diffs, holes, 0..) |name, h, i| {
                     if (drawButton(name, 200, 180 + @as(i32, @intCast(i)) * 65, 200, 45, mousePos, clicked)) {
                         try game.generate(h);
+                        currentLives = if (maxLives == 0) 999 else maxLives;
                         currentState = .Playing;
                     }
                 }
                 if (drawButton("Zurück", 200, 550, 200, 45, mousePos, clicked)) currentState = .Menu;
             },
 
-            // --- EINSTELLUNGEN ---
             .Settings => {
                 ray.drawText("Einstellungen", 180, 80, 40, ray.Color.black);
+                if (drawButton(if (highlightScope) "Fadenkreuz: AN" else "Fadenkreuz: AUS", 150, 180, 300, 45, mousePos, clicked)) highlightScope = !highlightScope;
+                if (drawButton(if (highlightSameNumbers) "Zahlen Highlight: AN" else "Zahlen Highlight: AUS", 150, 240, 300, 45, mousePos, clicked)) highlightSameNumbers = !highlightSameNumbers;
 
-                const l1 = if (highlightScope) "Fadenkreuz: AN" else "Fadenkreuz: AUS";
-                if (drawButton(l1, 150, 200, 300, 50, mousePos, clicked)) highlightScope = !highlightScope;
+                const livesText = if (maxLives == 0) "Leben: Unendlich" else ray.textFormat("Leben: %d", .{maxLives});
+                const textWidth = ray.measureText(livesText, 25);
+                ray.drawText(livesText, @divTrunc(screenWidth - textWidth, 2), 320, 25, ray.Color.black);
 
-                const l2 = if (highlightSameNumbers) "Gleiche Zahlen: AN" else "Gleiche Zahlen: AUS";
-                if (drawButton(l2, 150, 280, 300, 50, mousePos, clicked)) highlightSameNumbers = !highlightSameNumbers;
+                if (drawButton("-", 100, 315, 40, 40, mousePos, clicked)) maxLives = if (maxLives > 0) maxLives - 1 else 9;
+                if (drawButton("+", 460, 315, 40, 40, mousePos, clicked)) maxLives = if (maxLives < 9) maxLives + 1 else 0;
 
-                if (drawButton("Zurück", 200, 500, 200, 50, mousePos, clicked)) currentState = .Menu;
+                if (drawButton("Hauptmenü", 200, 500, 200, 50, mousePos, clicked)) currentState = .Menu;
             },
 
-            // --- SPIELFELD ---
             .Playing => {
-                const cellSize = 60;
-                const offset = (screenWidth - (cellSize * 9)) / 2;
+                // HUD
+                if (drawButton("Menü", 15, 15, 80, 35, mousePos, clicked)) currentState = .Menu;
 
-                // Status-Texte
-                ray.drawText(if (noteMode) "MODUS: NOTIZEN" else "MODUS: ZAHLEN", 210, 680, 20, if (noteMode) ray.Color.orange else ray.Color.dark_blue);
-                ray.drawText("[Leertaste] Modus wechseln", 195, 710, 15, ray.Color.gray);
+                const lText = if (maxLives == 0) "Leben: Unendlich" else ray.textFormat("Leben: %d", .{currentLives});
+                const lWidth = ray.measureText(lText, 20);
+                ray.drawText(lText, screenWidth - lWidth - 20, 25, 20, if (currentLives <= 1 and maxLives != 0) ray.Color.red else ray.Color.black);
 
-                // Inputs
+                const mText = if (noteMode) "MODUS: NOTIZEN" else "MODUS: ZAHLEN";
+                const mColor = if (noteMode) ray.Color.orange else ray.Color.blue;
+                ray.drawText(mText, @divTrunc(screenWidth - ray.measureText(mText, 20), 2), 80, 20, mColor);
+
+                // Input & Logic
                 if (ray.isKeyPressed(.space)) noteMode = !noteMode;
                 if (ray.isKeyPressed(.right)) selectedCol = if (selectedCol < 8) selectedCol + 1 else 8;
                 if (ray.isKeyPressed(.left)) selectedCol = if (selectedCol > 0) selectedCol - 1 else 0;
@@ -93,87 +108,84 @@ pub fn main() !void {
                         if (noteMode) {
                             game.notes[selectedRow][selectedCol][val] = !game.notes[selectedRow][selectedCol][val];
                         } else {
-                            game.setCell(selectedRow, selectedCol, val);
-                            clearRelatedNotes(&game, selectedRow, selectedCol, val);
+                            if (game.cells[selectedRow][selectedCol] != val) {
+                                if (!game.checkInput(selectedRow, selectedCol, val)) {
+                                    if (maxLives > 0) currentLives -= 1;
+                                    if (currentLives <= 0 and maxLives > 0) currentState = .GameOver;
+                                }
+                                game.setCell(selectedRow, selectedCol, val);
+                                clearRelatedNotes(&game, selectedRow, selectedCol, val);
+                                if (game.isFinished()) currentState = .Win;
+                            }
                         }
                     }
-                    if (ray.isKeyPressed(.backspace)) {
-                        game.setCell(selectedRow, selectedCol, 0);
-                        for (1..10) |i| game.notes[selectedRow][selectedCol][i] = false;
-                    }
+                    if (ray.isKeyPressed(.backspace)) game.setCell(selectedRow, selectedCol, 0);
                 }
 
-                // Zeichnen
-                drawBackgroundEffects(&game, offset, cellSize, selectedRow, selectedCol, highlightScope, highlightSameNumbers);
-                drawGrid(offset, cellSize);
-                drawNumbersAndNotes(&game, offset, cellSize, selectedRow, selectedCol);
+                // ZEICHNEN mit dynamischen Offsets
+                drawBackgroundEffects(&game, offsetX, offsetY, cellSize, selectedRow, selectedCol, highlightScope, highlightSameNumbers);
+                drawGrid(offsetX, offsetY, cellSize);
+                drawNumbersAndNotes(&game, offsetX, offsetY, cellSize, selectedRow, selectedCol);
 
-                // Blauer Auswahlrahmen
-                const selX = @as(f32, @floatFromInt(offset + @as(i32, @intCast(selectedCol)) * cellSize));
-                const selY = @as(f32, @floatFromInt(offset + @as(i32, @intCast(selectedRow)) * cellSize));
+                // Cursor
+                const selX = @as(f32, @floatFromInt(offsetX + @as(i32, @intCast(selectedCol)) * cellSize));
+                const selY = @as(f32, @floatFromInt(offsetY + @as(i32, @intCast(selectedRow)) * cellSize));
                 ray.drawRectangleLinesEx(.{ .x = selX, .y = selY, .width = cellSize, .height = cellSize }, 3, ray.Color.blue);
 
-                // Buttons
-                if (drawButton("Hilfe", 225, 620, 150, 40, mousePos, clicked)) {
+                if (drawButton("Hilfe", 225, 700, 150, 40, mousePos, clicked)) {
                     const sol = game.solution[selectedRow][selectedCol];
                     game.setCell(selectedRow, selectedCol, sol);
                     clearRelatedNotes(&game, selectedRow, selectedCol, sol);
+                    if (game.isFinished()) currentState = .Win;
                 }
-                if (drawButton("Menü", 10, 10, 80, 30, mousePos, clicked)) currentState = .Menu;
+            },
+
+            .Win => {
+                ray.drawText("GEWONNEN!", 140, 250, 60, ray.Color.green);
+                if (drawButton("Zurück zu Einstellungen", 150, 450, 300, 50, mousePos, clicked)) currentState = .Settings;
+            },
+
+            .GameOver => {
+                ray.drawText("GAME OVER", 140, 250, 60, ray.Color.red);
+                if (drawButton("Hauptmenü", 200, 450, 200, 50, mousePos, clicked)) currentState = .Menu;
             },
         }
         ray.endDrawing();
     }
 }
 
-// --- HILFSFUNKTIONEN ---
+// --- Hilfsfunktionen mit X/Y Offsets ---
 
-fn drawButton(text: [:0]const u8, x: i32, y: i32, w: i32, h: i32, mouse: ray.Vector2, clicked: bool) bool {
-    const rect = ray.Rectangle{ .x = @as(f32, @floatFromInt(x)), .y = @as(f32, @floatFromInt(y)), .width = @as(f32, @floatFromInt(w)), .height = @as(f32, @floatFromInt(h)) };
-    const hover = ray.checkCollisionPointRec(mouse, rect);
-    const color = if (hover) ray.getColor(0xCCCCCCFF) else ray.getColor(0xEEEEEEFF);
-    ray.drawRectangleRec(rect, color);
-    ray.drawRectangleLinesEx(rect, 2, ray.Color.gray);
-    const textLen = ray.measureText(text, 20);
-    ray.drawText(text, x + @divTrunc(w - textLen, 2), y + @divTrunc(h - 20, 2), 20, ray.Color.black);
-    return hover and clicked;
-}
-
-fn drawGrid(offset: i32, cellSize: i32) void {
+fn drawGrid(offX: i32, offY: i32, cellSize: i32) void {
     for (0..10) |i| {
         const thickness: f32 = if (i % 3 == 0) 3.0 else 1.0;
-        const i_i32: i32 = @intCast(i);
-        const pos = @as(f32, @floatFromInt(offset + i_i32 * cellSize));
-        ray.drawLineEx(.{ .x = pos, .y = @as(f32, @floatFromInt(offset)) }, .{ .x = pos, .y = @as(f32, @floatFromInt(offset + 9 * cellSize)) }, thickness, ray.Color.black);
-        ray.drawLineEx(.{ .x = @as(f32, @floatFromInt(offset)), .y = pos }, .{ .x = @as(f32, @floatFromInt(offset + 9 * cellSize)), .y = pos }, thickness, ray.Color.black);
+        const posI = @as(i32, @intCast(i)) * cellSize;
+        // Vertikale Linien
+        ray.drawLineEx(.{ .x = @as(f32, @floatFromInt(offX + posI)), .y = @as(f32, @floatFromInt(offY)) }, .{ .x = @as(f32, @floatFromInt(offX + posI)), .y = @as(f32, @floatFromInt(offY + 9 * cellSize)) }, thickness, ray.Color.black);
+        // Horizontale Linien
+        ray.drawLineEx(.{ .x = @as(f32, @floatFromInt(offX)), .y = @as(f32, @floatFromInt(offY + posI)) }, .{ .x = @as(f32, @floatFromInt(offX + 9 * cellSize)), .y = @as(f32, @floatFromInt(offY + posI)) }, thickness, ray.Color.black);
     }
 }
 
-fn drawBackgroundEffects(game: *Sudoku, offset: i32, cellSize: i32, selectedRow: usize, selectedCol: usize, highlightScope: bool, highlightSameNumbers: bool) void {
+fn drawBackgroundEffects(game: *Sudoku, offX: i32, offY: i32, cellSize: i32, selectedRow: usize, selectedCol: usize, highlightScope: bool, highlightSameNumbers: bool) void {
     const currentNum = game.cells[selectedRow][selectedCol];
     for (0..9) |r| {
         for (0..9) |c| {
-            const cellX = @as(f32, @floatFromInt(offset + @as(i32, @intCast(c)) * cellSize));
-            const cellY = @as(f32, @floatFromInt(offset + @as(i32, @intCast(r)) * cellSize));
-
-            if (highlightScope and (r == selectedRow or c == selectedCol)) {
-                ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = 60, .height = 60 }, ray.getColor(0xDCDCDCFF));
-            }
-            if (highlightSameNumbers and currentNum != 0 and game.cells[r][c] == currentNum) {
-                ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = 60, .height = 60 }, ray.getColor(0xBFBFBFFF));
-            }
+            const cellX = @as(f32, @floatFromInt(offX + @as(i32, @intCast(c)) * cellSize));
+            const cellY = @as(f32, @floatFromInt(offY + @as(i32, @intCast(r)) * cellSize));
+            if (highlightScope and (r == selectedRow or c == selectedCol)) ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = 60, .height = 60 }, ray.getColor(0xDCDCDCFF));
+            if (highlightSameNumbers and currentNum != 0 and game.cells[r][c] == currentNum) ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = 60, .height = 60 }, ray.getColor(0xBFBFBFFF));
         }
     }
 }
 
-fn drawNumbersAndNotes(game: *Sudoku, offset: i32, cellSize: i32, selectedRow: usize, selectedCol: usize) void {
+fn drawNumbersAndNotes(game: *Sudoku, offX: i32, offY: i32, cellSize: i32, selectedRow: usize, selectedCol: usize) void {
     const currentSelectedNum = game.cells[selectedRow][selectedCol];
     for (0..9) |r| {
         for (0..9) |c| {
             const val = game.cells[r][c];
-            const x = offset + @as(i32, @intCast(c)) * cellSize;
-            const y = offset + @as(i32, @intCast(r)) * cellSize;
-
+            const x = offX + @as(i32, @intCast(c)) * cellSize;
+            const y = offY + @as(i32, @intCast(r)) * cellSize;
             if (val != 0) {
                 const is_fixed = (game.initial_cells[r][c] != 0);
                 const col = if (is_fixed) ray.Color.black else if (game.checkInput(r, c, val)) ray.Color.dark_blue else ray.Color.red;
@@ -190,6 +202,18 @@ fn drawNumbersAndNotes(game: *Sudoku, offset: i32, cellSize: i32, selectedRow: u
             }
         }
     }
+}
+
+// drawButton und clearRelatedNotes bleiben identisch...
+fn drawButton(text: [:0]const u8, x: i32, y: i32, w: i32, h: i32, mouse: ray.Vector2, clicked: bool) bool {
+    const rect = ray.Rectangle{ .x = @as(f32, @floatFromInt(x)), .y = @as(f32, @floatFromInt(y)), .width = @as(f32, @floatFromInt(w)), .height = @as(f32, @floatFromInt(h)) };
+    const hover = ray.checkCollisionPointRec(mouse, rect);
+    const color = if (hover) ray.getColor(0xCCCCCCFF) else ray.getColor(0xEEEEEEFF);
+    ray.drawRectangleRec(rect, color);
+    ray.drawRectangleLinesEx(rect, 2, ray.Color.gray);
+    const textLen = ray.measureText(text, 20);
+    ray.drawText(text, x + @divTrunc(w - textLen, 2), y + @divTrunc(h - 20, 2), 20, ray.Color.black);
+    return hover and clicked;
 }
 
 fn clearRelatedNotes(game: *Sudoku, row: usize, col: usize, val: u8) void {

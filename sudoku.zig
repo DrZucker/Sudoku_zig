@@ -138,6 +138,19 @@ pub const Sudoku = struct {
     pub fn deinit(self: *Sudoku) void {
         self.history.deinit();
     }
+
+    pub fn isFinished(self: *const Sudoku) bool {
+        for (0..9) |r| {
+            for (0..9) |c| {
+                // Das Spiel ist fertig, wenn kein Feld mehr 0 ist
+                // UND alle Felder mit der Lösung übereinstimmen
+                if (self.cells[r][c] == 0 or self.cells[r][c] != self.solution[r][c]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 };
 
 fn isGridEqual(grid1: [9][9]u8, grid2: [9][9]u8) bool {

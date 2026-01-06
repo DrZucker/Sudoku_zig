@@ -1,0 +1,8 @@
+[
+  {
+    "username": "Admin",
+    "password_hash": "geheim",
+    "highscore": 0,
+    "played_ids": []
+  }
+]

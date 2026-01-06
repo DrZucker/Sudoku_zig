@@ -1,0 +1,12 @@
+services:
+  api:
+    build: ./backend
+    container_name: sudoku_backend
+    ports:
+      - "8000:8000" # Der Server ist unter localhost:8000 erreichbar
+    volumes:
+      - ./database:/app/data
+    restart: always
+
+  # Dein Zig-Spiel bleibt lokal auf deinem Rechner und spricht 
+  # via HTTP mit diesem "api" Service.
