@@ -4,8 +4,7 @@
     .fingerprint = 0x5cef6ae53bd23530,
     .dependencies = .{
         .raylib_zig = .{
-            .url = "https://github.com/Not-Nik/raylib-zig/archive/devel.tar.gz",
-            .hash = "1220a16f56aa14805915f03a832aaaf26a504378adde0e71486b8955709b8666eb83",
+            .path = "libs/raylib-zig-devel",
         },
     },
     .paths = .{

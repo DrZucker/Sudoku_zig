@@ -1,6 +1,8 @@
 const std = @import("std");
 const Sudoku = @import("sudoku.zig").Sudoku;
 const ray = @import("raylib");
+const CsvStorage = @import("csv_storage.zig").CsvStorage;
+const Storage = @import("storage.zig").Storage;
 
 const GameState = enum { Menu, DifficultySelect, Playing, Settings, Win, GameOver };
 
@@ -14,6 +16,9 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
+
+    // --- STORAGE SETUP ---
+    var csv_store = CsvStorage.init(allocator, "http://localhost:8000");
 
     var game = Sudoku.init(allocator);
     defer game.deinit();
@@ -45,7 +50,6 @@ pub fn main() !void {
             .Menu => {
                 ray.drawText("SUDOKU", 180, 100, 60, ray.Color.black);
                 if (drawButton("Neues Spiel", 200, 250, 200, 50, mousePos, clicked)) {
-                    currentLives = if (maxLives == 0) 999 else maxLives;
                     currentState = .DifficultySelect;
                 }
                 if (drawButton("Einstellungen", 200, 320, 200, 50, mousePos, clicked)) currentState = .Settings;
@@ -54,11 +58,28 @@ pub fn main() !void {
             .DifficultySelect => {
                 ray.drawText("Schwierigkeit", 180, 80, 35, ray.Color.black);
                 const diffs = [_][:0]const u8{ "Beginner", "Leicht", "Medium", "Schwer", "Experte" };
+                const internal_names = [_][]const u8{ "beginner", "easy", "medium", "hard", "expert" };
                 const holes = [_]u8{ 20, 35, 45, 50, 55 };
 
-                for (diffs, holes, 0..) |name, h, i| {
+                for (diffs, holes, internal_names, 0..) |name, h, internal_id, i| {
                     if (drawButton(name, 200, 180 + @as(i32, @intCast(i)) * 65, 200, 45, mousePos, clicked)) {
-                        try game.generate(h);
+
+                        // Erst versuchen vom Server zu laden
+                        if (csv_store.fetchSudoku(internal_id)) |maybe_sudoku| {
+                            if (maybe_sudoku) |s| {
+                                game.deinit();
+                                game = s;
+                            } else {
+                                // Nicht auf Server -> generieren & speichern
+                                try game.generate(h);
+                                const storage_api = csv_store.storage();
+                                try storage_api.save(&game);
+                            }
+                        } else |err| {
+                            std.debug.print("Server-Laden fehlgeschlagen: {}. Generiere lokal...\n", .{err});
+                            try game.generate(h);
+                        }
+
                         currentLives = if (maxLives == 0) 999 else maxLives;
                         currentState = .Playing;
                     }
@@ -82,7 +103,6 @@ pub fn main() !void {
             },
 
             .Playing => {
-                // HUD
                 if (drawButton("Menü", 15, 15, 80, 35, mousePos, clicked)) currentState = .Menu;
 
                 const lText = if (maxLives == 0) "Leben: Unendlich" else ray.textFormat("Leben: %d", .{currentLives});
@@ -93,7 +113,6 @@ pub fn main() !void {
                 const mColor = if (noteMode) ray.Color.orange else ray.Color.blue;
                 ray.drawText(mText, @divTrunc(screenWidth - ray.measureText(mText, 20), 2), 80, 20, mColor);
 
-                // Input & Logic
                 if (ray.isKeyPressed(.space)) noteMode = !noteMode;
                 if (ray.isKeyPressed(.right)) selectedCol = if (selectedCol < 8) selectedCol + 1 else 8;
                 if (ray.isKeyPressed(.left)) selectedCol = if (selectedCol > 0) selectedCol - 1 else 0;
@@ -122,17 +141,15 @@ pub fn main() !void {
                     if (ray.isKeyPressed(.backspace)) game.setCell(selectedRow, selectedCol, 0);
                 }
 
-                // ZEICHNEN mit dynamischen Offsets
                 drawBackgroundEffects(&game, offsetX, offsetY, cellSize, selectedRow, selectedCol, highlightScope, highlightSameNumbers);
                 drawGrid(offsetX, offsetY, cellSize);
                 drawNumbersAndNotes(&game, offsetX, offsetY, cellSize, selectedRow, selectedCol);
 
-                // Cursor
                 const selX = @as(f32, @floatFromInt(offsetX + @as(i32, @intCast(selectedCol)) * cellSize));
                 const selY = @as(f32, @floatFromInt(offsetY + @as(i32, @intCast(selectedRow)) * cellSize));
                 ray.drawRectangleLinesEx(.{ .x = selX, .y = selY, .width = cellSize, .height = cellSize }, 3, ray.Color.blue);
 
-                if (drawButton("Hilfe", 225, 700, 150, 40, mousePos, clicked)) {
+                if (drawButton("Hilfe", 225, 710, 150, 40, mousePos, clicked)) {
                     const sol = game.solution[selectedRow][selectedCol];
                     game.setCell(selectedRow, selectedCol, sol);
                     clearRelatedNotes(&game, selectedRow, selectedCol, sol);
@@ -142,7 +159,7 @@ pub fn main() !void {
 
             .Win => {
                 ray.drawText("GEWONNEN!", 140, 250, 60, ray.Color.green);
-                if (drawButton("Zurück zu Einstellungen", 150, 450, 300, 50, mousePos, clicked)) currentState = .Settings;
+                if (drawButton("Hauptmenü", 200, 450, 200, 50, mousePos, clicked)) currentState = .Menu;
             },
 
             .GameOver => {
@@ -154,15 +171,13 @@ pub fn main() !void {
     }
 }
 
-// --- Hilfsfunktionen mit X/Y Offsets ---
+// --- Hilfsfunktionen für Zeichnung ---
 
 fn drawGrid(offX: i32, offY: i32, cellSize: i32) void {
     for (0..10) |i| {
         const thickness: f32 = if (i % 3 == 0) 3.0 else 1.0;
         const posI = @as(i32, @intCast(i)) * cellSize;
-        // Vertikale Linien
         ray.drawLineEx(.{ .x = @as(f32, @floatFromInt(offX + posI)), .y = @as(f32, @floatFromInt(offY)) }, .{ .x = @as(f32, @floatFromInt(offX + posI)), .y = @as(f32, @floatFromInt(offY + 9 * cellSize)) }, thickness, ray.Color.black);
-        // Horizontale Linien
         ray.drawLineEx(.{ .x = @as(f32, @floatFromInt(offX)), .y = @as(f32, @floatFromInt(offY + posI)) }, .{ .x = @as(f32, @floatFromInt(offX + 9 * cellSize)), .y = @as(f32, @floatFromInt(offY + posI)) }, thickness, ray.Color.black);
     }
 }
@@ -204,7 +219,6 @@ fn drawNumbersAndNotes(game: *Sudoku, offX: i32, offY: i32, cellSize: i32, selec
     }
 }
 
-// drawButton und clearRelatedNotes bleiben identisch...
 fn drawButton(text: [:0]const u8, x: i32, y: i32, w: i32, h: i32, mouse: ray.Vector2, clicked: bool) bool {
     const rect = ray.Rectangle{ .x = @as(f32, @floatFromInt(x)), .y = @as(f32, @floatFromInt(y)), .width = @as(f32, @floatFromInt(w)), .height = @as(f32, @floatFromInt(h)) };
     const hover = ray.checkCollisionPointRec(mouse, rect);

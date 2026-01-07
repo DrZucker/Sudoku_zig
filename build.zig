@@ -16,10 +16,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // WICHTIG: Die Library muss zum Artefakt hinzugefügt werden
     exe.root_module.addImport("raylib", raylib_dep.module("raylib"));
 
-    // Diese Zeile fehlt wahrscheinlich oder ist falsch:
     exe.linkLibrary(raylib_dep.artifact("raylib"));
 
     // Raylib importieren
