@@ -17,6 +17,48 @@ pub const CsvStorage = struct {
         };
     }
 
+    /// Sendet den aktuellen Spielstand für die Web-Hilfe an das Backend
+    pub fn shareSession(self: *CsvStorage, username: []const u8, password: []const u8, current_grid: []const u8, solution: []const u8) !void {
+        var client = std.http.Client{ .allocator = self.allocator };
+        defer client.deinit();
+
+        const full_url = try std.fmt.allocPrint(self.allocator, "{s}/share-sudoku", .{self.server_url});
+        defer self.allocator.free(full_url);
+        const uri = try std.Uri.parse(full_url);
+
+        // Wir bauen das JSON exakt so, wie das HelpRequest Modell in Python es erwartet
+        const payload = try std.json.stringifyAlloc(self.allocator, .{
+            .username = username,
+            .password = password,
+            .current_grid = current_grid,
+            .solution = solution,
+        }, .{});
+        defer self.allocator.free(payload);
+
+        var header_buffer: [1024]u8 = undefined;
+        var req = try client.open(.POST, uri, .{ 
+            .server_header_buffer = &header_buffer,
+            .headers = .{
+                .content_type = .{ .override = "application/json" },
+            },
+        });
+        defer req.deinit();
+
+        // Übertragung konfigurieren
+        req.transfer_encoding = .{ .content_length = payload.len };
+        try req.send();
+        try req.writeAll(payload);
+        try req.finish();
+        try req.wait();
+
+        if (req.response.status != .ok and req.response.status != .created) {
+            std.debug.print("\n[BACKEND FEHLER] Status: {d} - Grund: Session konnte nicht erstellt werden.\n", .{@intFromEnum(req.response.status)});
+            return error.ShareFailed;
+        }
+        
+        std.debug.print("\n[ERFOLG] Session für User '{s}' an Backend übertragen.\n", .{username});
+    }
+
     fn saveImpl(ptr: *anyopaque, sudoku: *const Sudoku) anyerror!void {
         const self: *CsvStorage = @ptrCast(@alignCast(ptr));
 
@@ -51,7 +93,12 @@ pub const CsvStorage = struct {
         defer self.allocator.free(payload);
 
         var header_buffer: [1024]u8 = undefined;
-        var req = try client.open(.POST, uri, .{ .server_header_buffer = &header_buffer });
+        var req = try client.open(.POST, uri, .{ 
+            .server_header_buffer = &header_buffer,
+            .headers = .{
+                .content_type = .{ .override = "application/json" },
+            },
+        });
         defer req.deinit();
 
         req.transfer_encoding = .{ .content_length = payload.len };

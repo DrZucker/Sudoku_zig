@@ -17,7 +17,8 @@ pub fn main() !void {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var csv_store = CsvStorage.init(allocator, "http://localhost:8000");
+    // WICHTIG: 127.0.0.1 ist oft zuverlässiger als localhost
+    var csv_store = CsvStorage.init(allocator, "http://127.0.0.1:8000");
     var game = Sudoku.init(allocator);
     defer game.deinit();
 
@@ -38,11 +39,10 @@ pub fn main() !void {
         ray.beginDrawing();
         ray.clearBackground(ray.Color.ray_white);
 
-        // --- LAYOUT ANPASSUNG ---
         const cellSize = 80;
         const gridWidth = cellSize * 9;
         const offsetX = (screenWidth - gridWidth) / 2;
-        const offsetY = 110; // Etwas nach oben geschoben für mehr Platz unten
+        const offsetY = 110; 
 
         switch (currentState) {
             .Menu => {
@@ -97,7 +97,6 @@ pub fn main() !void {
             },
 
             .Playing => {
-                // HUD
                 if (drawButton("Menü", 20, 20, 130, 55, mousePos, clicked)) currentState = .Menu;
 
                 const lText = if (maxLives == 0) "Leben: Unendlich" else ray.textFormat("Leben: %d", .{currentLives});
@@ -107,7 +106,6 @@ pub fn main() !void {
                 const mColor = if (noteMode) ray.Color.orange else ray.Color.blue;
                 ray.drawText(mText, @divTrunc(screenWidth - ray.measureText(mText, 30), 2), 70, 30, mColor);
 
-                // Input
                 if (ray.isKeyPressed(.space)) noteMode = !noteMode;
                 if (ray.isKeyPressed(.right)) selectedCol = if (selectedCol < 8) selectedCol + 1 else 8;
                 if (ray.isKeyPressed(.left)) selectedCol = if (selectedCol > 0) selectedCol - 1 else 0;
@@ -144,13 +142,28 @@ pub fn main() !void {
                 const selY = @as(f32, @floatFromInt(offsetY + @as(i32, @intCast(selectedRow)) * cellSize));
                 ray.drawRectangleLinesEx(.{ .x = selX, .y = selY, .width = cellSize, .height = cellSize }, 5, ray.Color.blue);
 
-                // --- VERBESSERTER HILFE BUTTON ---
-                // offsetY (110) + Gitter (720) = 830. Button bei 845 = 15px Abstand.
+                // --- HILFE BUTTON LOGIK ---
                 if (drawButton("Hilfe", @divTrunc(screenWidth - 180, 2), 845, 180, 45, mousePos, clicked)) {
-                    const sol = game.solution[selectedRow][selectedCol];
-                    game.setCell(selectedRow, selectedCol, sol);
-                    clearRelatedNotes(&game, selectedRow, selectedCol, sol);
-                    if (game.isFinished()) currentState = .Win;
+                    var current_buf: [81]u8 = undefined;
+                    var sol_buf: [81]u8 = undefined;
+                    
+                    for (0..9) |r| {
+                        for (0..9) |c| {
+                            current_buf[r * 9 + c] = if (game.cells[r][c] == 0) '0' else game.cells[r][c] + '0';
+                            sol_buf[r * 9 + c] = game.solution[r][c] + '0';
+                        }
+                    }
+
+                    // Senden mit Fehler-Ausgabe
+                    csv_store.shareSession("admin", "123", &current_buf, &sol_buf) catch |err| {
+                        std.debug.print("\n[ZIG FEHLER] shareSession schlug fehl: {any}\n", .{err});
+                    };
+
+                    const argv = [_][]const u8{ "cmd", "/c", "start", "http://localhost:8080" };
+                    var child = std.process.Child.init(&argv, allocator);
+                    _ = child.spawn() catch |err| {
+                        std.debug.print("Browser Fehler: {any}\n", .{err});
+                    };
                 }
             },
 
@@ -167,8 +180,6 @@ pub fn main() !void {
         ray.endDrawing();
     }
 }
-
-// (Die Hilfsfunktionen drawGrid, drawBackgroundEffects, drawNumbersAndNotes, drawButton, clearRelatedNotes bleiben identisch zur vorherigen Version)
 
 fn drawGrid(offX: i32, offY: i32, cellSize: i32) void {
     for (0..10) |i| {

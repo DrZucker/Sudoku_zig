@@ -151,6 +151,28 @@ pub const Sudoku = struct {
         }
         return true;
     }
+
+    // Wandelt das Start-Gitter in einen 81-stelligen String um
+    pub fn getInitialGridString(self: *const Sudoku) [81]u8 {
+        var str: [81]u8 = undefined;
+        for (0..9) |r| {
+            for (0..9) |c| {
+                str[r * 9 + c] = self.initial_cells[r][c] + '0';
+            }
+        }
+        return str;
+    }
+
+    // Wandelt die Lösung in einen 81-stelligen String um
+    pub fn getSolutionString(self: *const Sudoku) [81]u8 {
+        var str: [81]u8 = undefined;
+        for (0..9) |r| {
+            for (0..9) |c| {
+                str[r * 9 + c] = self.solution[r][c] + '0';
+            }
+        }
+        return str;
+    }
 };
 
 fn isGridEqual(grid1: [9][9]u8, grid2: [9][9]u8) bool {

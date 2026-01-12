@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <title>Sudoku AI Solver Visualizer</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <style>
+        :root { --line-thick: 4px; --line-thin: 1px; }
+        body { background: #121212; color: white; font-family: 'Segoe UI', sans-serif; }
+        
+        /* Das Gitter */
+        .sudoku-grid { 
+            display: grid; 
+            grid-template-columns: repeat(9, 1fr); 
+            background-color: #444; 
+            border: var(--line-thick) solid #000; 
+            width: 100%; 
+            max-width: 500px; 
+            margin: 0 auto;
+            box-shadow: 0 0 30px rgba(0,123,255,0.3);
+        }
+
+        /* Einzelne Zelle */
+        .cell { 
+            aspect-ratio: 1/1; 
+            background-color: #1e1e1e; 
+            display: flex; 
+            align-items: center; 
+            justify-content: center; 
+            font-size: 1.6rem; 
+            font-weight: bold;
+            border: var(--line-thin) solid #333;
+            transition: all 0.2s;
+        }
+
+        /* Die 3x3 Trennlinien */
+        .cell:nth-child(3n) { border-right: var(--line-thick) solid #000; }
+        .cell:nth-child(9n) { border-right: var(--line-thick) solid #000; }
+        .cell:nth-child(n+19):nth-child(-n+27),
+        .cell:nth-child(n+46):nth-child(-n+54) { border-bottom: var(--line-thick) solid #000; }
+
+        /* Highlights */
+        .user-filled { background-color: #2c2c2c; color: #ffffff; }
+        
+        .algo-new { 
+            color: #00d4ff; 
+            text-shadow: 0 0 10px #00d4ff;
+            background-color: #1a3a4a;
+            animation: pulse 0.8s;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1.1); background-color: #00d4ff; }
+            100% { transform: scale(1); }
+        }
+
+        .controls { background: #1e1e1e; border-radius: 15px; padding: 20px; margin-top: 20px; }
+    </style>
+</head>
+<body class="py-5">
+
+<div id="app" class="container">
+    <div v-if="!isLoggedIn" class="row justify-content-center">
+        <div class="col-md-5 text-center">
+            <h1 class="mb-4 text-info">AI Solver</h1>
+            <div class="card bg-dark border-secondary shadow">
+                <div class="card-body p-4 text-white">
+                    <input v-model="loginData.user" type="text" class="form-control bg-dark text-white mb-3" placeholder="Username">
+                    <button @click="fetchGame" class="btn btn-info w-100 fw-bold">SESSION LADEN</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div v-else class="text-center">
+        <h2 class="mb-4 text-info">Solving Session: {{ username }}</h2>
+        
+        <div class="sudoku-grid">
+            <div v-for="(num, i) in displayGrid" :key="i" class="cell" 
+                 :class="{'user-filled': startGrid[i] !== '0', 'algo-new': isLastChanged(i)}">
+                {{ num !== '0' ? num : '' }}
+            </div>
+        </div>
+
+        <div class="controls shadow mx-auto" style="max-width: 500px;">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <button @click="step--" :disabled="step <= 0" class="btn btn-outline-light">Zurück</button>
+                <div class="h4 m-0 fw-mono text-info">{{ step }} / {{ totalSteps }}</div>
+                <button @click="nextStep" :disabled="step >= totalSteps" class="btn btn-info px-4">LÖSEN</button>
+            </div>
+            
+            <div class="progress bg-secondary" style="height: 5px;">
+                <div class="progress-bar bg-info" :style="{width: (step/totalSteps)*100 + '%'}"></div>
+            </div>
+            
+            <button @click="isLoggedIn = false" class="btn btn-sm btn-link mt-3 text-secondary text-decoration-none">Session beenden</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    const { createApp, ref, computed } = Vue;
+
+    createApp({
+        setup() {
+            const isLoggedIn = ref(false);
+            const username = ref('');
+            const loginData = ref({ user: 'admin' });
+            const startGrid = ref(""); 
+            const fullSolution = ref("");
+            const step = ref(0);
+            const isScanning = ref(false);
+
+            const solveOrder = computed(() => {
+                let order = [];
+                for(let i=0; i<81; i++) {
+                    if(startGrid.value[i] === '0') order.push(i);
+                }
+                return order;
+            });
+
+            const totalSteps = computed(() => solveOrder.value.length);
+
+            // Prüft, welches Feld gerade eben erst gelöst wurde für den Effekt
+            const isLastChanged = (i) => {
+                if (step.value === 0) return false;
+                return solveOrder.value[step.value - 1] === i;
+            };
+
+            const displayGrid = computed(() => {
+                if(!startGrid.value) return Array(81).fill('0');
+                let grid = startGrid.value.split('');
+                for(let i=0; i < step.value; i++) {
+                    const idx = solveOrder.value[i];
+                    grid[idx] = fullSolution.value[idx];
+                }
+                return grid;
+            });
+
+            const nextStep = () => {
+                if (step.value < totalSteps.value) {
+                    step.value++;
+                }
+            };
+
+            const fetchGame = async () => {
+                try {
+                    const res = await fetch(`http://127.0.0.1:8000/get-session/${loginData.value.user}`);
+                    if (res.ok) {
+                        const data = await res.json();
+                        startGrid.value = data.grid;
+                        fullSolution.value = data.solution;
+                        username.value = loginData.value.user;
+                        isLoggedIn.value = true;
+                        step.value = 0;
+                    } else {
+                        alert("Session nicht gefunden. Klicke in Zig auf Hilfe!");
+                    }
+                } catch (e) {
+                    alert("Backend nicht erreichbar!");
+                }
+            };
+
+            return { isLoggedIn, loginData, fetchGame, displayGrid, startGrid, step, totalSteps, username, nextStep, isLastChanged };
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
