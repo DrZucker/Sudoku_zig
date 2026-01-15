@@ -7,12 +7,13 @@ pub const Move = struct {
 };
 
 pub const Sudoku = struct {
+    // WICHTIG: Die ID für das Datenbank-Matching
+    id: i32 = -1, 
     cells: [9][9]u8,
     initial_cells: [9][9]u8,
     solution: [9][9]u8,
 
     // Notizen-Speicher: [Reihe][Spalte][Zahl 1-9]
-    // Wir nutzen ein Array der Größe 10, damit wir den Index 1-9 direkt nutzen können
     notes: [9][9][10]bool,
 
     allocator: std.mem.Allocator,
@@ -22,6 +23,7 @@ pub const Sudoku = struct {
     pub fn init(allocator: std.mem.Allocator) Sudoku {
         const seed = @as(u64, @intCast(std.time.timestamp()));
         return .{
+            .id = -1,
             .cells = [_][9]u8{[_]u8{0} ** 9} ** 9,
             .initial_cells = [_][9]u8{[_]u8{0} ** 9} ** 9,
             .solution = [_][9]u8{[_]u8{0} ** 9} ** 9,
@@ -103,7 +105,7 @@ pub const Sudoku = struct {
 
         var removed: u8 = 0;
         var attempts: u32 = 0;
-        const max_attempts: u32 = 200; // Verhindert Endlosschleife bei Experten
+        const max_attempts: u32 = 200; 
 
         while (removed < difficulty and attempts < max_attempts) {
             const row = self.prng.random().intRangeLessThan(usize, 0, 9);
@@ -131,7 +133,7 @@ pub const Sudoku = struct {
         self.initial_cells = self.cells;
     }
 
-    pub fn checkInput(self: *Sudoku, row: usize, col: usize, input: u8) bool {
+    pub fn checkInput(self: *const Sudoku, row: usize, col: usize, input: u8) bool {
         return self.solution[row][col] == input;
     }
 
@@ -142,8 +144,6 @@ pub const Sudoku = struct {
     pub fn isFinished(self: *const Sudoku) bool {
         for (0..9) |r| {
             for (0..9) |c| {
-                // Das Spiel ist fertig, wenn kein Feld mehr 0 ist
-                // UND alle Felder mit der Lösung übereinstimmen
                 if (self.cells[r][c] == 0 or self.cells[r][c] != self.solution[r][c]) {
                     return false;
                 }
@@ -152,7 +152,6 @@ pub const Sudoku = struct {
         return true;
     }
 
-    // Wandelt das Start-Gitter in einen 81-stelligen String um
     pub fn getInitialGridString(self: *const Sudoku) [81]u8 {
         var str: [81]u8 = undefined;
         for (0..9) |r| {
@@ -163,7 +162,6 @@ pub const Sudoku = struct {
         return str;
     }
 
-    // Wandelt die Lösung in einen 81-stelligen String um
     pub fn getSolutionString(self: *const Sudoku) [81]u8 {
         var str: [81]u8 = undefined;
         for (0..9) |r| {

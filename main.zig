@@ -2,14 +2,13 @@ const std = @import("std");
 const Sudoku = @import("sudoku.zig").Sudoku;
 const ray = @import("raylib");
 const CsvStorage = @import("csv_storage.zig").CsvStorage;
-const Storage = @import("storage.zig").Storage;
 
-const GameState = enum { Menu, DifficultySelect, Playing, Settings, Win, GameOver };
+const GameState = enum { Login, Menu, DifficultySelect, Playing, Settings, Win, GameOver };
 
 pub fn main() !void {
     const screenWidth = 800;
     const screenHeight = 900;
-    ray.initWindow(screenWidth, screenHeight, "Zig Sudoku Pro - XXL Edition");
+    ray.initWindow(screenWidth, screenHeight, "Zig Sudoku Pro - SQL Edition");
     defer ray.closeWindow();
     ray.setTargetFPS(60);
 
@@ -17,20 +16,24 @@ pub fn main() !void {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    // WICHTIG: 127.0.0.1 ist oft zuverlässiger als localhost
     var csv_store = CsvStorage.init(allocator, "http://127.0.0.1:8000");
     var game = Sudoku.init(allocator);
     defer game.deinit();
 
-    var currentState = GameState.Menu;
+    // --- ZUSTANDSVARIABLEN ---
+    var currentState = GameState.Login;
+    var loggedInUser: []const u8 = "";
+    var loggedInUserId: i32 = -1;
+    var loginError: ?[:0]const u8 = null;
+
     var noteMode = false;
     var highlightScope = true;
     var highlightSameNumbers = true;
     var selectedRow: usize = 0;
     var selectedCol: usize = 0;
-
     var maxLives: i32 = 3;
     var currentLives: i32 = 3;
+    var currentSudokuId: i32 = -1;
 
     while (!ray.windowShouldClose()) {
         const mousePos = ray.getMousePosition();
@@ -42,14 +45,49 @@ pub fn main() !void {
         const cellSize = 80;
         const gridWidth = cellSize * 9;
         const offsetX = (screenWidth - gridWidth) / 2;
-        const offsetY = 110; 
+        const offsetY = 110;
 
         switch (currentState) {
+            .Login => {
+                const title = "SUDOKU LOGIN";
+                ray.drawText(title, @divTrunc(screenWidth - ray.measureText(title, 50), 2), 150, 50, ray.Color.black);
+
+                if (loginError) |err| {
+                    ray.drawText(err, @divTrunc(screenWidth - ray.measureText(err, 20), 2), 220, 20, ray.Color.red);
+                }
+
+                if (drawButton("Als Alex einloggen", 250, 350, 300, 70, mousePos, clicked)) {
+                    if (performLogin(allocator, "Alex", "123")) |id| {
+                        loggedInUserId = id;
+                        loggedInUser = "Alex";
+                        currentState = .Menu;
+                    } else |_| {
+                        _ = performRegister(allocator, "Alex", "123") catch {};
+                        loginError = "Account erstellt! Bitte erneut klicken.";
+                    }
+                }
+
+                if (drawButton("Als Admin einloggen", 250, 450, 300, 70, mousePos, clicked)) {
+                    if (performLogin(allocator, "admin", "123")) |id| {
+                        loggedInUserId = id;
+                        loggedInUser = "admin";
+                        currentState = .Menu;
+                    } else |_| {
+                        loginError = "Login fehlgeschlagen.";
+                    }
+                }
+            },
+
             .Menu => {
-                const title = "SUDOKU";
-                ray.drawText(title, @divTrunc(screenWidth - ray.measureText(title, 100), 2), 150, 100, ray.Color.black);
-                if (drawButton("Neues Spiel", 250, 400, 300, 75, mousePos, clicked)) currentState = .DifficultySelect;
-                if (drawButton("Einstellungen", 250, 500, 300, 75, mousePos, clicked)) currentState = .Settings;
+                const title = ray.textFormat("Hallo, %s!", .{loggedInUser.ptr});
+                ray.drawText(title, @divTrunc(screenWidth - ray.measureText(title, 40), 2), 100, 40, ray.Color.dark_gray);
+                
+                if (drawButton("Neues Spiel", 250, 300, 300, 75, mousePos, clicked)) currentState = .DifficultySelect;
+                if (drawButton("Einstellungen", 250, 400, 300, 75, mousePos, clicked)) currentState = .Settings;
+                if (drawButton("Logout", 250, 550, 300, 75, mousePos, clicked)) {
+                    loggedInUserId = -1;
+                    currentState = .Login;
+                }
             },
 
             .DifficultySelect => {
@@ -61,17 +99,18 @@ pub fn main() !void {
 
                 for (diffs, holes, internal_names, 0..) |name, h, internal_id, i| {
                     if (drawButton(name, 250, 180 + @as(i32, @intCast(i)) * 90, 300, 70, mousePos, clicked)) {
-                        if (csv_store.fetchSudoku(internal_id)) |maybe_sudoku| {
+                        if (csv_store.fetchSudoku(internal_id, loggedInUserId)) |maybe_sudoku| {
                             if (maybe_sudoku) |s| {
                                 game.deinit();
                                 game = s;
+                                currentSudokuId = s.id;
                             } else {
                                 try game.generate(h);
-                                const storage_api = csv_store.storage();
-                                try storage_api.save(&game);
+                                currentSudokuId = -1;
                             }
                         } else |_| {
                             try game.generate(h);
+                            currentSudokuId = -1;
                         }
                         currentLives = if (maxLives == 0) 999 else maxLives;
                         currentState = .Playing;
@@ -102,10 +141,6 @@ pub fn main() !void {
                 const lText = if (maxLives == 0) "Leben: Unendlich" else ray.textFormat("Leben: %d", .{currentLives});
                 ray.drawText(lText, screenWidth - ray.measureText(lText, 35) - 30, 35, 35, if (currentLives <= 1 and maxLives != 0) ray.Color.red else ray.Color.black);
 
-                const mText = if (noteMode) "MODUS: NOTIZEN" else "MODUS: ZAHLEN";
-                const mColor = if (noteMode) ray.Color.orange else ray.Color.blue;
-                ray.drawText(mText, @divTrunc(screenWidth - ray.measureText(mText, 30), 2), 70, 30, mColor);
-
                 if (ray.isKeyPressed(.space)) noteMode = !noteMode;
                 if (ray.isKeyPressed(.right)) selectedCol = if (selectedCol < 8) selectedCol + 1 else 8;
                 if (ray.isKeyPressed(.left)) selectedCol = if (selectedCol > 0) selectedCol - 1 else 0;
@@ -121,13 +156,22 @@ pub fn main() !void {
                             game.notes[selectedRow][selectedCol][val] = !game.notes[selectedRow][selectedCol][val];
                         } else {
                             if (game.cells[selectedRow][selectedCol] != val) {
+                                // 1. Zahl setzen
+                                game.setCell(selectedRow, selectedCol, val);
+                                
+                                // 2. Prüfung auf Korrektheit (Leben abziehen)
                                 if (!game.checkInput(selectedRow, selectedCol, val)) {
                                     if (maxLives > 0) currentLives -= 1;
                                     if (currentLives <= 0 and maxLives > 0) currentState = .GameOver;
                                 }
-                                game.setCell(selectedRow, selectedCol, val);
-                                clearRelatedNotes(&game, selectedRow, selectedCol, val);
-                                if (game.isFinished()) currentState = .Win;
+                                
+                                // 3. Prüfung auf Gesamtsieg
+                                if (game.isFinished()) {
+                                    if (currentSudokuId != -1) {
+                                        csv_store.markAsComplete(loggedInUserId, currentSudokuId) catch {};
+                                    }
+                                    currentState = .Win;
+                                }
                             }
                         }
                     }
@@ -142,44 +186,41 @@ pub fn main() !void {
                 const selY = @as(f32, @floatFromInt(offsetY + @as(i32, @intCast(selectedRow)) * cellSize));
                 ray.drawRectangleLinesEx(.{ .x = selX, .y = selY, .width = cellSize, .height = cellSize }, 5, ray.Color.blue);
 
-                // --- HILFE BUTTON LOGIK ---
                 if (drawButton("Hilfe", @divTrunc(screenWidth - 180, 2), 845, 180, 45, mousePos, clicked)) {
-                    var current_buf: [81]u8 = undefined;
-                    var sol_buf: [81]u8 = undefined;
-                    
+                    var cb: [81]u8 = undefined;
+                    var sb: [81]u8 = undefined;
                     for (0..9) |r| {
                         for (0..9) |c| {
-                            current_buf[r * 9 + c] = if (game.cells[r][c] == 0) '0' else game.cells[r][c] + '0';
-                            sol_buf[r * 9 + c] = game.solution[r][c] + '0';
+                            cb[r * 9 + c] = if (game.cells[r][c] == 0) '0' else game.cells[r][c] + '0';
+                            sb[r * 9 + c] = game.solution[r][c] + '0';
                         }
                     }
-
-                    // Senden mit Fehler-Ausgabe
-                    csv_store.shareSession("admin", "123", &current_buf, &sol_buf) catch |err| {
-                        std.debug.print("\n[ZIG FEHLER] shareSession schlug fehl: {any}\n", .{err});
-                    };
-
-                    const argv = [_][]const u8{ "cmd", "/c", "start", "http://localhost:8080" };
-                    var child = std.process.Child.init(&argv, allocator);
-                    _ = child.spawn() catch |err| {
-                        std.debug.print("Browser Fehler: {any}\n", .{err});
-                    };
+                    csv_store.shareSession(loggedInUserId, loggedInUser, &cb, &sb) catch {};
+                    _ = std.process.Child.run(.{ .allocator = allocator, .argv = &[_][]const u8{ "cmd", "/c", "start", "http://localhost:8080" } }) catch {};
                 }
             },
 
             .Win => {
                 ray.drawText("GEWONNEN!", @divTrunc(screenWidth - ray.measureText("GEWONNEN!", 70), 2), 350, 70, ray.Color.green);
-                if (drawButton("Hauptmenü", 250, 500, 300, 70, mousePos, clicked)) currentState = .Menu;
+                if (drawButton("Hauptmenü", 250, 500, 300, 70, mousePos, clicked)) {
+                    currentSudokuId = -1;
+                    currentState = .Menu;
+                }
             },
 
             .GameOver => {
                 ray.drawText("GAME OVER", @divTrunc(screenWidth - ray.measureText("GAME OVER", 70), 2), 350, 70, ray.Color.red);
-                if (drawButton("Hauptmenü", 250, 500, 300, 70, mousePos, clicked)) currentState = .Menu;
+                if (drawButton("Hauptmenü", 250, 500, 300, 70, mousePos, clicked)) {
+                    currentSudokuId = -1;
+                    currentState = .Menu;
+                }
             },
         }
         ray.endDrawing();
     }
 }
+
+// --- HILFSFUNKTIONEN ---
 
 fn drawGrid(offX: i32, offY: i32, cellSize: i32) void {
     for (0..10) |i| {
@@ -192,13 +233,26 @@ fn drawGrid(offX: i32, offY: i32, cellSize: i32) void {
 
 fn drawBackgroundEffects(game: *Sudoku, offX: i32, offY: i32, cellSize: i32, selectedRow: usize, selectedCol: usize, highlightScope: bool, highlightSameNumbers: bool) void {
     const currentNum = game.cells[selectedRow][selectedCol];
+    const startRow = (selectedRow / 3) * 3;
+    const startCol = (selectedCol / 3) * 3;
+
     for (0..9) |r| {
         for (0..9) |c| {
             const cellX = @as(f32, @floatFromInt(offX + @as(i32, @intCast(c)) * cellSize));
             const cellY = @as(f32, @floatFromInt(offY + @as(i32, @intCast(r)) * cellSize));
             const fSize = @as(f32, @floatFromInt(cellSize));
-            if (highlightScope and (r == selectedRow or c == selectedCol)) ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = fSize, .height = fSize }, ray.getColor(0xF0F0F0FF));
-            if (highlightSameNumbers and currentNum != 0 and game.cells[r][c] == currentNum) ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = fSize, .height = fSize }, ray.getColor(0xD6D6D6FF));
+
+            if (highlightScope) {
+                if (r == selectedRow or c == selectedCol or (r >= startRow and r < startRow + 3 and c >= startCol and c < startCol + 3)) {
+                    ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = fSize, .height = fSize }, ray.getColor(0xE8E8E8FF));
+                }
+            }
+            if (highlightSameNumbers and currentNum != 0 and game.cells[r][c] == currentNum) {
+                ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = fSize, .height = fSize }, ray.getColor(0xC0C0C0FF));
+            }
+            if (r == selectedRow and c == selectedCol) {
+                ray.drawRectangleRec(.{ .x = cellX, .y = cellY, .width = fSize, .height = fSize }, ray.Color.ray_white);
+            }
         }
     }
 }
@@ -214,8 +268,8 @@ fn drawNumbersAndNotes(game: *Sudoku, offX: i32, offY: i32, cellSize: i32, selec
                 const is_fixed = (game.initial_cells[r][c] != 0);
                 const col = if (is_fixed) ray.Color.black else if (game.checkInput(r, c, val)) ray.Color.dark_blue else ray.Color.red;
                 const fontSize = 50;
-                const textWidth = ray.measureText(ray.textFormat("%d", .{val}), fontSize);
-                ray.drawText(ray.textFormat("%d", .{val}), x + @divTrunc(cellSize - textWidth, 2), y + @divTrunc(cellSize - fontSize, 2) + 2, fontSize, col);
+                const text = ray.textFormat("%d", .{val});
+                ray.drawText(text, x + @divTrunc(cellSize - ray.measureText(text, fontSize), 2), y + @divTrunc(cellSize - fontSize, 2), fontSize, col);
             } else {
                 for (1..10) |n| {
                     if (game.notes[r][c][n]) {
@@ -237,19 +291,44 @@ fn drawButton(text: [:0]const u8, x: i32, y: i32, w: i32, h: i32, mouse: ray.Vec
     ray.drawRectangleRec(rect, color);
     ray.drawRectangleLinesEx(rect, 3, ray.Color.dark_gray);
     const fontSize = 30;
-    const textLen = ray.measureText(text, fontSize);
-    ray.drawText(text, x + @divTrunc(w - textLen, 2), y + @divTrunc(h - fontSize, 2), fontSize, ray.Color.black);
+    ray.drawText(text, x + @divTrunc(w - ray.measureText(text, fontSize), 2), y + @divTrunc(h - fontSize, 2), fontSize, ray.Color.black);
     return hover and clicked;
 }
 
-fn clearRelatedNotes(game: *Sudoku, row: usize, col: usize, val: u8) void {
-    for (0..9) |i| {
-        game.notes[row][i][val] = false;
-        game.notes[i][col][val] = false;
-    }
-    const startRow = (row / 3) * 3;
-    const startCol = (col / 3) * 3;
-    for (0..3) |r| {
-        for (0..3) |c| game.notes[startRow + r][startCol + c][val] = false;
-    }
+fn performLogin(allocator: std.mem.Allocator, user: []const u8, pass: []const u8) !i32 {
+    var client = std.http.Client{ .allocator = allocator };
+    defer client.deinit();
+    const uri = try std.Uri.parse("http://127.0.0.1:8000/login");
+    const payload = try std.json.stringifyAlloc(allocator, .{ .username = user, .password = pass }, .{});
+    defer allocator.free(payload);
+    var server_header_buffer: [4096]u8 = undefined;
+    var req = try client.open(.POST, uri, .{ .server_header_buffer = &server_header_buffer });
+    defer req.deinit();
+    req.transfer_encoding = .{ .content_length = payload.len };
+    try req.send();
+    try req.writeAll(payload);
+    try req.finish();
+    try req.wait();
+    if (req.response.status != .ok) return error.LoginFailed;
+    const body = try req.reader().readAllAlloc(allocator, 4096);
+    defer allocator.free(body);
+    const parsed = try std.json.parseFromSlice(struct { user_id: i32 }, allocator, body, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    return parsed.value.user_id;
+}
+
+fn performRegister(allocator: std.mem.Allocator, user: []const u8, pass: []const u8) !void {
+    var client = std.http.Client{ .allocator = allocator };
+    defer client.deinit();
+    const uri = try std.Uri.parse("http://127.0.0.1:8000/register");
+    const payload = try std.json.stringifyAlloc(allocator, .{ .username = user, .password = pass }, .{});
+    defer allocator.free(payload);
+    var server_header_buffer: [4096]u8 = undefined;
+    var req = try client.open(.POST, uri, .{ .server_header_buffer = &server_header_buffer });
+    defer req.deinit();
+    req.transfer_encoding = .{ .content_length = payload.len };
+    try req.send();
+    try req.writeAll(payload);
+    try req.finish();
+    try req.wait();
 }

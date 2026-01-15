@@ -17,8 +17,7 @@ pub const CsvStorage = struct {
         };
     }
 
-    /// Sendet den aktuellen Spielstand für die Web-Hilfe an das Backend
-    pub fn shareSession(self: *CsvStorage, username: []const u8, password: []const u8, current_grid: []const u8, solution: []const u8) !void {
+    pub fn shareSession(self: *CsvStorage, user_id: i32, username: []const u8, current_grid: []const u8, solution: []const u8) !void {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
@@ -26,37 +25,25 @@ pub const CsvStorage = struct {
         defer self.allocator.free(full_url);
         const uri = try std.Uri.parse(full_url);
 
-        // Wir bauen das JSON exakt so, wie das HelpRequest Modell in Python es erwartet
         const payload = try std.json.stringifyAlloc(self.allocator, .{
+            .user_id = user_id,
             .username = username,
-            .password = password,
             .current_grid = current_grid,
             .solution = solution,
         }, .{});
         defer self.allocator.free(payload);
 
-        var header_buffer: [1024]u8 = undefined;
-        var req = try client.open(.POST, uri, .{ 
-            .server_header_buffer = &header_buffer,
-            .headers = .{
-                .content_type = .{ .override = "application/json" },
-            },
-        });
+        var server_header_buffer: [4096]u8 = undefined;
+        var req = try client.open(.POST, uri, .{ .server_header_buffer = &server_header_buffer });
         defer req.deinit();
 
-        // Übertragung konfigurieren
         req.transfer_encoding = .{ .content_length = payload.len };
         try req.send();
         try req.writeAll(payload);
         try req.finish();
         try req.wait();
 
-        if (req.response.status != .ok and req.response.status != .created) {
-            std.debug.print("\n[BACKEND FEHLER] Status: {d} - Grund: Session konnte nicht erstellt werden.\n", .{@intFromEnum(req.response.status)});
-            return error.ShareFailed;
-        }
-        
-        std.debug.print("\n[ERFOLG] Session für User '{s}' an Backend übertragen.\n", .{username});
+        if (req.response.status != .ok) return error.UploadFailed;
     }
 
     fn saveImpl(ptr: *anyopaque, sudoku: *const Sudoku) anyerror!void {
@@ -110,11 +97,11 @@ pub const CsvStorage = struct {
         if (req.response.status != .ok) return error.UploadFailed;
     }
 
-    pub fn fetchSudoku(self: *CsvStorage, difficulty: []const u8) !?Sudoku {
+    pub fn fetchSudoku(self: *CsvStorage, difficulty: []const u8, user_id: i32) !?Sudoku {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
-        const full_url = try std.fmt.allocPrint(self.allocator, "{s}/get-sudoku/{s}", .{ self.server_url, difficulty });
+        const full_url = try std.fmt.allocPrint(self.allocator, "{s}/get-sudoku/{s}?user_id={d}", .{ self.server_url, difficulty, user_id });
         defer self.allocator.free(full_url);
         const uri = try std.Uri.parse(full_url);
 
@@ -122,6 +109,7 @@ pub const CsvStorage = struct {
         var req = try client.open(.GET, uri, .{ .server_header_buffer = &header_buffer });
         defer req.deinit();
         try req.send();
+        try req.finish();
         try req.wait();
 
         if (req.response.status != .ok) return null;
@@ -129,13 +117,18 @@ pub const CsvStorage = struct {
         const body = try req.reader().readAllAlloc(self.allocator, 8192);
         defer self.allocator.free(body);
 
-        const parsed = std.json.parseFromSlice(struct {
+        // FEHLER BEHOBEN: Wir müssen die "id" mit parsen!
+        const parsed = try std.json.parseFromSlice(struct {
+            id: i32,
             grid: []const u8,
             solution: []const u8,
-        }, self.allocator, body, .{ .ignore_unknown_fields = true }) catch return null;
+        }, self.allocator, body, .{ .ignore_unknown_fields = true });
         defer parsed.deinit();
 
         var sudoku = Sudoku.init(self.allocator);
+        // WICHTIG: Die ID dem Sudoku-Objekt zuweisen
+        sudoku.id = parsed.value.id; 
+
         for (0..81) |i| {
             const row = i / 9;
             const col = i % 9;
@@ -144,5 +137,31 @@ pub const CsvStorage = struct {
         }
         sudoku.initial_cells = sudoku.cells;
         return sudoku;
+    }
+
+    pub fn markAsComplete(self: *CsvStorage, user_id: i32, sudoku_id: i32) !void {
+        var client = std.http.Client{ .allocator = self.allocator };
+        defer client.deinit();
+
+        const full_url = try std.fmt.allocPrint(self.allocator, "{s}/complete-sudoku", .{self.server_url});
+        defer self.allocator.free(full_url);
+        const uri = try std.Uri.parse(full_url);
+
+        const payload = try std.json.stringifyAlloc(self.allocator, .{
+            .user_id = user_id,
+            .sudoku_id = sudoku_id,
+        }, .{});
+        defer self.allocator.free(payload);
+
+        var server_header_buffer: [4096]u8 = undefined;
+
+        var req = try client.open(.POST, uri, .{ .server_header_buffer = &server_header_buffer });
+        defer req.deinit();
+
+        req.transfer_encoding = .{ .content_length = payload.len };
+        try req.send();
+        try req.writeAll(payload);
+        try req.finish();
+        try req.wait();
     }
 };
