@@ -86,6 +86,7 @@ pub fn main() !void {
                 if (drawButton("Einstellungen", 250, 400, 300, 75, mousePos, clicked)) currentState = .Settings;
                 if (drawButton("Logout", 250, 550, 300, 75, mousePos, clicked)) {
                     loggedInUserId = -1;
+                    loggedInUser = "";
                     currentState = .Login;
                 }
             },
@@ -97,18 +98,29 @@ pub fn main() !void {
                 const internal_names = [_][]const u8{ "beginner", "easy", "medium", "hard", "expert" };
                 const holes = [_]u8{ 20, 35, 45, 50, 55 };
 
-                for (diffs, holes, internal_names, 0..) |name, h, internal_id, i| {
+                for (diffs, holes, internal_names, 0..) |name, h, i_name, i| {
                     if (drawButton(name, 250, 180 + @as(i32, @intCast(i)) * 90, 300, 70, mousePos, clicked)) {
-                        if (csv_store.fetchSudoku(internal_id, loggedInUserId)) |maybe_sudoku| {
-                            if (maybe_sudoku) |s| {
+                        // 1. Laden versuchen
+                        if (csv_store.fetchSudoku(i_name, loggedInUserId)) |maybe_s| {
+                            if (maybe_s) |s| {
                                 game.deinit();
                                 game = s;
                                 currentSudokuId = s.id;
                             } else {
+                                // 2. Generieren wenn 404 (Kein ungelöstes Sudoku in DB)
                                 try game.generate(h);
-                                currentSudokuId = -1;
+                                // 3. Speichern über Interface
+                                try csv_store.storage().save(&game); 
+                                
+                                // 4. Neu laden um die vom Server generierte ID zu erhalten
+                                if (try csv_store.fetchSudoku(i_name, loggedInUserId)) |new_s| {
+                                    game.deinit();
+                                    game = new_s;
+                                    currentSudokuId = new_s.id;
+                                }
                             }
-                        } else |_| {
+                        } else |err| {
+                            std.debug.print("Fehler beim Laden: {}\n", .{err});
                             try game.generate(h);
                             currentSudokuId = -1;
                         }
@@ -156,16 +168,13 @@ pub fn main() !void {
                             game.notes[selectedRow][selectedCol][val] = !game.notes[selectedRow][selectedCol][val];
                         } else {
                             if (game.cells[selectedRow][selectedCol] != val) {
-                                // 1. Zahl setzen
                                 game.setCell(selectedRow, selectedCol, val);
                                 
-                                // 2. Prüfung auf Korrektheit (Leben abziehen)
                                 if (!game.checkInput(selectedRow, selectedCol, val)) {
                                     if (maxLives > 0) currentLives -= 1;
                                     if (currentLives <= 0 and maxLives > 0) currentState = .GameOver;
                                 }
                                 
-                                // 3. Prüfung auf Gesamtsieg
                                 if (game.isFinished()) {
                                     if (currentSudokuId != -1) {
                                         csv_store.markAsComplete(loggedInUserId, currentSudokuId) catch {};

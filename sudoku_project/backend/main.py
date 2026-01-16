@@ -43,21 +43,21 @@ class HelpRequest(BaseModel):
 
 def get_db_connection():
     conn = sqlite3.connect(SQLITE_PATH)
-    conn.row_factory = sqlite3.Row # Ermöglicht Zugriff via Spaltenname
+    conn.row_factory = sqlite3.Row
     return conn
 
 def init_sqlite():
     db = get_db_connection()
     cursor = db.cursor()
     
-    # 1. User Tabelle
+    # User Tabelle
     cursor.execute('''CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE NOT NULL,
         password TEXT NOT NULL
     )''')
 
-    # 2. Sudoku Pool (Die "Master"-Liste der Rätsel)
+    # Sudoku Pool
     cursor.execute('''CREATE TABLE IF NOT EXISTS sudokus (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         grid TEXT NOT NULL,
@@ -65,7 +65,7 @@ def init_sqlite():
         difficulty TEXT NOT NULL
     )''')
 
-    # 3. Fortschritt (Wer hat was gelöst)
+    # Fortschritt (Wer hat was gelöst)
     cursor.execute('''CREATE TABLE IF NOT EXISTS user_progress (
         user_id INTEGER,
         sudoku_id INTEGER,
@@ -79,9 +79,8 @@ def init_sqlite():
     db.close()
     print("SQLite Datenbank initialisiert.")
 
-# --- ENDPUNKTE ---
 
-# 1. Registrierung
+# Registrierung
 @app.post("/register")
 async def register(data: UserAuth):
     db = get_db_connection()
@@ -95,7 +94,7 @@ async def register(data: UserAuth):
     finally:
         db.close()
 
-# 2. Login
+# Login
 @app.post("/login")
 async def login(data: UserAuth):
     db = get_db_connection()
@@ -109,7 +108,7 @@ async def login(data: UserAuth):
     else:
         raise HTTPException(status_code=401, detail="Falsche Logindaten")
 
-# 3. Sudoku zum Pool hinzufügen (von Zig)
+# Sudoku zum Pool hinzufügen (von Zig)
 @app.post("/add-sudoku")
 async def add_sudoku(data: SudokuData):
     db = get_db_connection()
@@ -123,7 +122,7 @@ async def add_sudoku(data: SudokuData):
     db.close()
     return {"status": "ok", "id": new_id}
 
-# 4. Ein Sudoku holen (Zufällig nach Schwierigkeit)
+# Ein Sudoku holen (Zufällig nach Schwierigkeit)
 @app.get("/get-sudoku/{diff}")
 async def get_sudoku(diff: str, user_id: int = None):
     db = get_db_connection()
@@ -148,17 +147,11 @@ async def get_sudoku(diff: str, user_id: int = None):
         return dict(row)
     raise HTTPException(status_code=404, detail="Keine neuen Rätsel verfügbar.")
 
-# 5. Hilfe-Session (Teilen für Web)
-# Wir nutzen hier weiterhin eine einfache Liste im Speicher für die aktuelle Hilfe,
-# da diese Daten oft flüchtig sind.
+# Hilfe-Session (Teilen für Web)
 active_sessions = {}
 
 @app.post("/share-sudoku")
 async def share_sudoku(data: HelpRequest):
-    # WICHTIG: Hier keinen Datenbank-Check mehr mit Passwort machen, 
-    # da wir das Passwort aus dem HelpRequest Modell entfernt haben!
-    
-    # Wir speichern die Session einfach direkt für den User
     active_sessions[data.username] = {
         "user_id": data.user_id,
         "grid": data.current_grid,
@@ -176,7 +169,6 @@ async def get_session(username: str):
 
 
 
-# Neues Modell für die Abschluss-Meldung
 class ProgressUpdate(BaseModel):
     user_id: int
     sudoku_id: int

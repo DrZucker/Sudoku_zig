@@ -46,7 +46,7 @@ pub const CsvStorage = struct {
         if (req.response.status != .ok) return error.UploadFailed;
     }
 
-    fn saveImpl(ptr: *anyopaque, sudoku: *const Sudoku) anyerror!void {
+    pub fn saveImpl(ptr: *anyopaque, sudoku: *const Sudoku) anyerror!void {
         const self: *CsvStorage = @ptrCast(@alignCast(ptr));
 
         var grid_buf: [81]u8 = undefined;
@@ -117,7 +117,6 @@ pub const CsvStorage = struct {
         const body = try req.reader().readAllAlloc(self.allocator, 8192);
         defer self.allocator.free(body);
 
-        // FEHLER BEHOBEN: Wir müssen die "id" mit parsen!
         const parsed = try std.json.parseFromSlice(struct {
             id: i32,
             grid: []const u8,
@@ -126,7 +125,6 @@ pub const CsvStorage = struct {
         defer parsed.deinit();
 
         var sudoku = Sudoku.init(self.allocator);
-        // WICHTIG: Die ID dem Sudoku-Objekt zuweisen
         sudoku.id = parsed.value.id; 
 
         for (0..81) |i| {
