@@ -2,15 +2,17 @@ const std = @import("std");
 const Sudoku = @import("sudoku.zig").Sudoku;
 const Storage = @import("storage.zig").Storage;
 
+// NetworkStorage verwaltet die HTTP-Verbindung zum Server.
 pub const NetworkStorage = struct {
     allocator: std.mem.Allocator,
     server_url: []const u8,
 
+    // Initialisiert den Speicher mit der Server-Adresse (z.B. "http://127.0.0.1:8000").
     pub fn init(allocator: std.mem.Allocator, server_url: []const u8) NetworkStorage {
         return .{ .allocator = allocator, .server_url = server_url };
     }
 
-    /// Implementiert das Interface für das Speichern neuer Sudokus im Pool.
+    // Verknüpft diese Struktur mit dem allgemeinen "Storage"-Interface.
     pub fn storage(self: *NetworkStorage) Storage {
         return .{
             .ptr = self,
@@ -18,15 +20,19 @@ pub const NetworkStorage = struct {
         };
     }
 
-    /// Sendet die aktuelle Sitzung an das Backend (für die Web-Hilfe).
+    // SEKTION: DATEN SENDEN (POST-Anfragen)
+
+    // Teilt die aktuelle Sitzung, wird für die Webseite verwämdet.
     pub fn shareSession(self: *NetworkStorage, user_id: i32, username: []const u8, current_grid: []const u8, solution: []const u8) !void {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
+        // Baut die URL zusammen: "server/share-sudoku"
         const full_url = try std.fmt.allocPrint(self.allocator, "{s}/share-sudoku", .{self.server_url});
         defer self.allocator.free(full_url);
         const uri = try std.Uri.parse(full_url);
 
+        // Erstellt das JSON-Paket mit allen Spieldaten
         const payload = try std.json.stringifyAlloc(self.allocator, .{
             .user_id = user_id,
             .username = username,
@@ -35,6 +41,7 @@ pub const NetworkStorage = struct {
         }, .{});
         defer self.allocator.free(payload);
 
+        // HTTP POST-Anfrage vorbereiten und absenden
         var server_header_buffer: [4096]u8 = undefined;
         var req = try client.open(.POST, uri, .{
             .server_header_buffer = &server_header_buffer,
@@ -44,14 +51,14 @@ pub const NetworkStorage = struct {
 
         req.transfer_encoding = .{ .content_length = payload.len };
         try req.send();
-        try req.writeAll(payload);
+        try req.writeAll(payload); // Schreibt die JSON-Daten in den Request
         try req.finish();
-        try req.wait();
+        try req.wait(); // Wartet auf Antwort vom Server
 
         if (req.response.status != .ok) return error.UploadFailed;
     }
 
-    /// Speichert den aktuellen Spielfortschritt (Live-Zustand) in der Cloud.
+    // Speichert nur den aktuellen Fortschritt (welche Zahlen wo eingetragen sind).
     pub fn saveLiveProgress(self: *NetworkStorage, user_id: i32, sudoku_id: i32, current_grid: []const u8) !void {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
@@ -63,7 +70,7 @@ pub const NetworkStorage = struct {
         const payload = try std.json.stringifyAlloc(self.allocator, .{
             .user_id = user_id,
             .sudoku_id = sudoku_id,
-            .current_state = current_grid, // Entspricht 'current_state' im Python Model
+            .current_state = current_grid,
         }, .{});
         defer self.allocator.free(payload);
 
@@ -83,7 +90,8 @@ pub const NetworkStorage = struct {
         if (req.response.status != .ok) return error.LiveSaveFailed;
     }
 
-    /// Sendet ein neu generiertes Sudoku an /add-sudoku und EMPFÄNGT die neue ID.
+    // Die Implementierung für das Storage-Interface: Wandelt das Sudoku-Gitter
+    // in einen String um und sendet es an den Server-Pool.
     pub fn saveImpl(ptr: *anyopaque, sudoku: *const Sudoku) anyerror!void {
         const self: *NetworkStorage = @ptrCast(@alignCast(ptr));
 
@@ -91,6 +99,7 @@ pub const NetworkStorage = struct {
         var sol_buf: [81]u8 = undefined;
         var empty_cells: usize = 0;
 
+        // Konvertiert das 2D-Array (Zahlen) in einen 1D-String ('0'-'9')
         var idx: usize = 0;
         for (0..9) |r| {
             for (0..9) |c| {
@@ -101,8 +110,10 @@ pub const NetworkStorage = struct {
             }
         }
 
+        // Ermittelt den Schwierigkeitsgrad basierend auf leeren Feldern
         const diff_name = if (empty_cells <= 25) "beginner" else if (empty_cells <= 35) "easy" else if (empty_cells <= 45) "medium" else if (empty_cells <= 55) "hard" else "expert";
 
+        // HTTP POST an /add-sudoku
         const full_url = try std.fmt.allocPrint(self.allocator, "{s}/add-sudoku", .{self.server_url});
         defer self.allocator.free(full_url);
         const uri = try std.Uri.parse(full_url);
@@ -132,6 +143,7 @@ pub const NetworkStorage = struct {
 
         if (req.response.status != .ok) return error.UploadFailed;
 
+        // Server antwortet mit der Sudoku-ID
         const resp_body = try req.reader().readAllAlloc(self.allocator, 4096);
         defer self.allocator.free(resp_body);
 
@@ -142,11 +154,14 @@ pub const NetworkStorage = struct {
         mutable_sudoku.id = parsed_id.value.id;
     }
 
-    /// Holt ein Sudoku anhand einer ID (für die Fortsetzen-Funktion).
+    // SEKTION: DATEN EMPFANGEN (GET-Anfragen)
+
+    // Lädt ein Sudoku anhand seiner ID vom Server.
     pub fn fetchSudokuById(self: *NetworkStorage, sudoku_id: i32) !?Sudoku {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
+        // URL-Parameter Formatierung: z.B. /get-sudoku-by-id/42
         const full_url = try std.fmt.allocPrint(self.allocator, "{s}/get-sudoku-by-id/{d}", .{ self.server_url, sudoku_id });
         defer self.allocator.free(full_url);
         const uri = try std.Uri.parse(full_url);
@@ -160,6 +175,7 @@ pub const NetworkStorage = struct {
 
         if (req.response.status != .ok) return null;
 
+        // Liest die Antwort (JSON) und wandelt sie in ein Sudoku-Objekt um
         const body = try req.reader().readAllAlloc(self.allocator, 8192);
         defer self.allocator.free(body);
 
@@ -173,6 +189,7 @@ pub const NetworkStorage = struct {
         var sudoku = Sudoku.init(self.allocator);
         sudoku.id = parsed.value.id;
 
+        // String wieder in das 9x9 Spielfeld zurückverwandeln
         for (0..81) |i| {
             const row = i / 9;
             const col = i % 9;
@@ -183,7 +200,7 @@ pub const NetworkStorage = struct {
         return sudoku;
     }
 
-    /// Holt ein neues Sudoku vom Server.
+    // Holt ein zufälliges, neues Sudoku eines bestimmten Schwierigkeitsgrads.
     pub fn fetchSudoku(self: *NetworkStorage, difficulty: []const u8, user_id: i32) !?Sudoku {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
@@ -224,7 +241,7 @@ pub const NetworkStorage = struct {
         return sudoku;
     }
 
-    /// Markiert ein Sudoku als erledigt.
+    // Sagt dem Server: "User X hat Sudoku Y gelöst!"
     pub fn markAsComplete(self: *NetworkStorage, user_id: i32, sudoku_id: i32) !void {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
@@ -255,13 +272,17 @@ pub const NetworkStorage = struct {
         if (req.response.status != .ok) return error.MarkCompleteFailed;
     }
 
-    // Füge dies in network_storage.zig innerhalb von NetworkStorage ein:
+    // Sendet das aktuelle Spiel an den Server, damit im Web-Interface geholfen werden kann
     pub fn shareForHelp(self: *NetworkStorage, user_id: i32, username: []const u8, grid: []const u8, solution: []const u8) !void {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
-        const uri = try std.Uri.parse("http://127.0.0.1:8000/share-help");
+        // Die URL für den Hilfe-Endpunkt deines Python-Servers
+        const full_url = try std.fmt.allocPrint(self.allocator, "{s}/share-help", .{self.server_url});
+        defer self.allocator.free(full_url);
+        const uri = try std.Uri.parse(full_url);
 
+        // Paket für den Server schnüren
         const payload = try std.json.stringifyAlloc(self.allocator, .{
             .user_id = user_id,
             .username = username,
@@ -271,7 +292,10 @@ pub const NetworkStorage = struct {
         defer self.allocator.free(payload);
 
         var h_buf: [4096]u8 = undefined;
-        var req = try client.open(.POST, uri, .{ .server_header_buffer = &h_buf });
+        var req = try client.open(.POST, uri, .{
+            .server_header_buffer = &h_buf,
+            .headers = .{ .content_type = .{ .override = "application/json" } },
+        });
         defer req.deinit();
 
         req.transfer_encoding = .{ .content_length = payload.len };
@@ -279,5 +303,7 @@ pub const NetworkStorage = struct {
         try req.writeAll(payload);
         try req.finish();
         try req.wait();
+
+        if (req.response.status != .ok) return error.ShareHelpFailed;
     }
 };

@@ -10,12 +10,12 @@ from typing import Optional
 
 app = FastAPI()
 
-# --- GLOBALER TOKEN-SPEICHER (RAM) ---
-# In einer finalen Version sollten diese in der DB stehen,
-# damit Logins einen Server-Neustart überleben.
+# GLOBALER TOKEN-SPEICHER
+# Speichert temporär, welche User gerade eingeloggt sind
 active_tokens = {} 
 
-# --- CORS KONFIGURATION ---
+# CORS KONFIGURATION
+# Erlaubt es dem Zig-Spiel, Anfragen an diesen Server zu senden
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -24,15 +24,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Pfad zur Datenbank
+# Pfad zur Datenbankdatei festlegen
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SQLITE_PATH = os.path.join(BASE_DIR, "sudoku.db")
 
-# --- HASHING FUNKTION ---
+# HASHING FUNKTION
+# Verschlüsselt Passwörter, damit sie nicht im Klartext in der DB stehen
 def hash_password(password: str):
     return hashlib.sha256(password.encode()).hexdigest()
 
-# --- DATENMODELLE ---
+# DATENMODELLE (Pydantic)
+# Diese Klassen definieren, wie die JSON-Pakete von Zig aussehen müssen
 class UserAuth(BaseModel):
     username: str
     password: str
@@ -64,15 +66,17 @@ class WebLoginRequest(BaseModel):
     username: str
     password: str
 
-# --- DATENBANK FUNKTIONEN ---
+# DATENBANK FUNKTIONEN
 def get_db_connection():
     conn = sqlite3.connect(SQLITE_PATH)
-    conn.row_factory = sqlite3.Row
+    conn.row_factory = sqlite3.Row # Ermöglicht Zugriff auf Spalten per Name
     return conn
 
+# Erstellt die Tabellen, falls sie noch nicht existieren
 def init_sqlite():
     db = get_db_connection()
     cursor = db.cursor()
+    # Tabelle für Benutzerprofile
     cursor.execute('''CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE NOT NULL,
@@ -80,12 +84,14 @@ def init_sqlite():
         last_sudoku_id INTEGER DEFAULT NULL,
         current_state TEXT DEFAULT NULL
     )''')
+    # Tabelle für alle verfügbaren Sudoku-Rätsel
     cursor.execute('''CREATE TABLE IF NOT EXISTS sudokus (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         grid TEXT NOT NULL,
         solution TEXT NOT NULL,
         difficulty TEXT NOT NULL
     )''')
+    # Tabelle für gelöste Sudokus (verhindert doppelte Rätsel)
     cursor.execute('''CREATE TABLE IF NOT EXISTS user_progress (
         user_id INTEGER,
         sudoku_id INTEGER,
@@ -98,8 +104,8 @@ def init_sqlite():
     db.close()
     print("SQLite Datenbank bereit und initialisiert.")
 
-# --- API ENDPUNKTE ---
 
+# Registriert einen neuen Spieler
 @app.post("/register")
 async def register(data: UserAuth):
     db = get_db_connection()
@@ -114,6 +120,7 @@ async def register(data: UserAuth):
     finally:
         db.close()
 
+# Loggt einen Spieler ein und erstellt einen Session-Token
 @app.post("/login")
 async def login(data: UserAuth):
     db = get_db_connection()
@@ -127,7 +134,6 @@ async def login(data: UserAuth):
 
     if user:
         token = secrets.token_hex(16)
-        # Wir speichern ID und Name im Token-Speicher
         active_tokens[token] = {
             "id": user["id"],
             "username": user["username"]
@@ -143,13 +149,13 @@ async def login(data: UserAuth):
     
     raise HTTPException(status_code=401, detail="Falsche Logindaten")
 
+# Erlaubt automatischen Login, wenn noch ein Token vorhanden ist
 @app.post("/token-login")
 async def token_login(data: TokenRequest):
     if data.token in active_tokens:
         session = active_tokens[data.token]
         user_id = session["id"]
         
-        # Aktuelle Daten aus der DB holen (falls sich der Progress geändert hat)
         db = get_db_connection()
         cursor = db.cursor()
         cursor.execute("SELECT username, last_sudoku_id, current_state FROM users WHERE id = ?", (user_id,))
@@ -167,6 +173,7 @@ async def token_login(data: TokenRequest):
             
     raise HTTPException(status_code=401, detail="Token ungültig oder abgelaufen")
 
+# Fügt ein neues Sudoku-Rätsel zur Datenbank hinzu
 @app.post("/add-sudoku")
 async def add_sudoku(data: SudokuData):
     db = get_db_connection()
@@ -185,6 +192,7 @@ async def add_sudoku(data: SudokuData):
     finally:
         db.close()
 
+# Holt ein zufälliges Sudoku, das der User noch nicht gelöst hat
 @app.get("/get-sudoku/{diff}")
 async def get_sudoku(diff: str, user_id: int = None):
     db = get_db_connection()
@@ -202,6 +210,7 @@ async def get_sudoku(diff: str, user_id: int = None):
         return dict(row)
     raise HTTPException(status_code=404, detail="Kein Sudoku gefunden.")
 
+# Speichert den aktuellen Zwischenstand eines Spiels
 @app.post("/save-state")
 async def save_state(data: SaveStateRequest):
     db = get_db_connection()
@@ -218,6 +227,7 @@ async def save_state(data: SaveStateRequest):
     finally:
         db.close()
 
+# Holt ein spezifisches Sudoku anhand der ID
 @app.get("/get-sudoku-by-id/{sid}")
 async def get_sudoku_by_id(sid: int):
     db = get_db_connection()
@@ -229,6 +239,7 @@ async def get_sudoku_by_id(sid: int):
         return dict(row)
     raise HTTPException(status_code=404, detail="Sudoku nicht gefunden")
 
+# Markiert ein Sudoku als erfolgreich gelöst
 @app.post("/complete-sudoku")
 async def complete_sudoku(data: ProgressUpdate):
     db = get_db_connection()
@@ -236,15 +247,17 @@ async def complete_sudoku(data: ProgressUpdate):
     try:
         cursor.execute("INSERT OR IGNORE INTO user_progress (user_id, sudoku_id) VALUES (?, ?)", 
                        (data.user_id, data.sudoku_id))
+        # Reset des gespeicherten Zwischenstands, da das Rätsel fertig ist
         cursor.execute("UPDATE users SET current_state = NULL, last_sudoku_id = NULL WHERE id = ?", (data.user_id,))
         db.commit()
         return {"status": "completed"}
     finally:
         db.close()
 
-# --- HILFE-LOGIK (RAM) ---
+# HILFE-LOGIK
 active_help_sessions = {}
 
+# Erlaubt es einem Spieler, sein Feld für die Web-Hilfe freizugeben
 @app.post("/share-help") 
 async def share_help(data: HelpRequest):
     active_help_sessions[data.username] = {
@@ -254,6 +267,7 @@ async def share_help(data: HelpRequest):
     }
     return {"status": "success"}
 
+# Holt die geteilte Session (für den helfenden Web-Client)
 @app.post("/get-session")
 async def get_session(req: WebLoginRequest):
     db = get_db_connection()
@@ -269,8 +283,8 @@ async def get_session(req: WebLoginRequest):
         raise HTTPException(status_code=404, detail="Keine Hilfe-Session aktiv.")
     raise HTTPException(status_code=401, detail="Login fehlgeschlagen.")
 
-# --- START ---
-init_sqlite()
+# START
+init_sqlite() # Datenbank beim Starten vorbereiten
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
