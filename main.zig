@@ -129,11 +129,27 @@ pub fn main() !void {
             },
             .DifficultySelect => {
                 drawTextCentered("SCHWIERIGKEIT WÄHLEN", 80, 45, ray.Color.black);
-                const diffs = [_][:0]const u8{ "Beginner", "Leicht", "Medium", "Schwer", "Experte" };
-                const holes = [_]u8{ 20, 35, 45, 55, 62 };
-                for (diffs, holes, 0..) |name, h, i| {
+                const diff_names_api = [_][]const u8{ "beginner", "easy", "medium", "hard", "expert" };
+                const diff_labels = [_][:0]const u8{ "Beginner", "Leicht", "Medium", "Schwer", "Experte" };
+                const holes = [_]u8{ 20, 35, 45, 55, 57 };
+
+                for (diff_labels, holes, 0..) |name, h, i| {
                     if (drawButton(name, 250, 180 + @as(i32, @intCast(i)) * 95, 300, 75, mousePos, clicked)) {
-                        game.generate(h) catch {};
+                        const api_name = diff_names_api[i];
+
+                        // Versuche vom Server zu laden
+                        if (networkStorage.fetchSudoku(api_name, loggedInUserId) catch null) |fetched| {
+                            game.deinit();
+                            game = fetched;
+                        } else {
+                            // Wenn leer, generiere und schicke an DB über Interface
+                            game.generate(h) catch {};
+                            var storage_interface = networkStorage.storage();
+                            storage_interface.save(&game) catch |err| {
+                                std.debug.print("Upload der Generierung fehlgeschlagen: {}\n", .{err});
+                            };
+                        }
+
                         currentLives = if (maxLives == 0) 999 else maxLives;
                         currentState = .Playing;
                     }
@@ -177,15 +193,11 @@ pub fn main() !void {
                         } else {
                             game.setCell(selectedRow, selectedCol, val);
 
-                            // Check if move was correct
                             if (game.checkInput(selectedRow, selectedCol, val)) {
-                                // --- NEU: Notizen automatisch aufräumen ---
-                                // In derselben Zeile und Spalte
                                 for (0..9) |i| {
                                     game.notes[selectedRow][i][val] = false;
                                     game.notes[i][selectedCol][val] = false;
                                 }
-                                // Im selben 3x3-Block
                                 const bR = (selectedRow / 3) * 3;
                                 const bC = (selectedCol / 3) * 3;
                                 for (0..3) |r| {
@@ -197,7 +209,12 @@ pub fn main() !void {
                                 if (maxLives > 0) currentLives -= 1;
                                 if (currentLives <= 0) currentState = .GameOver;
                             }
-                            if (game.isFinished()) currentState = .Win;
+
+                            if (game.isFinished()) {
+                                // Markiere als erledigt
+                                networkStorage.markAsComplete(loggedInUserId, game.id) catch {};
+                                currentState = .Win;
+                            }
                         }
                     }
                     if (ray.isKeyPressed(.backspace)) game.setCell(selectedRow, selectedCol, 0);
@@ -235,7 +252,7 @@ pub fn main() !void {
     }
 }
 
-// --- HELFER FUNKTIONEN (bleiben gleich) ---
+// --- HELFER FUNKTIONEN ---
 
 fn drawGrid(offX: i32, offY: i32, cellSize: i32) void {
     for (0..10) |i| {
