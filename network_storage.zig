@@ -2,22 +2,26 @@ const std = @import("std");
 const Sudoku = @import("sudoku.zig").Sudoku;
 const Storage = @import("storage.zig").Storage;
 
-pub const CsvStorage = struct {
+pub const NetworkStorage = struct {
     allocator: std.mem.Allocator,
     server_url: []const u8,
 
-    pub fn init(allocator: std.mem.Allocator, server_url: []const u8) CsvStorage {
+    pub fn init(allocator: std.mem.Allocator, server_url: []const u8) NetworkStorage {
         return .{ .allocator = allocator, .server_url = server_url };
     }
 
-    pub fn storage(self: *CsvStorage) Storage {
+    /// Implementiert das Interface für das Speichern, damit der Sudoku-Generator 
+    /// unabhängig von der Netzwerk-Logik bleibt.
+    pub fn storage(self: *NetworkStorage) Storage {
         return .{
             .ptr = self,
             .vtable = &.{ .saveFn = saveImpl },
         };
     }
 
-    pub fn shareSession(self: *CsvStorage, user_id: i32, username: []const u8, current_grid: []const u8, solution: []const u8) !void {
+    /// Sendet die aktuelle Sitzung an das Backend, um sie über den Webserver (Port 8080)
+    /// für andere sichtbar zu machen (Hilfe-Funktion).
+    pub fn shareSession(self: *NetworkStorage, user_id: i32, username: []const u8, current_grid: []const u8, solution: []const u8) !void {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
@@ -34,7 +38,10 @@ pub const CsvStorage = struct {
         defer self.allocator.free(payload);
 
         var server_header_buffer: [4096]u8 = undefined;
-        var req = try client.open(.POST, uri, .{ .server_header_buffer = &server_header_buffer });
+        var req = try client.open(.POST, uri, .{ 
+            .server_header_buffer = &server_header_buffer,
+            .headers = .{ .content_type = .{ .override = "application/json" } },
+        });
         defer req.deinit();
 
         req.transfer_encoding = .{ .content_length = payload.len };
@@ -46,8 +53,10 @@ pub const CsvStorage = struct {
         if (req.response.status != .ok) return error.UploadFailed;
     }
 
+    /// Interne Implementierung des Speichervorgangs (wird über das vtable aufgerufen).
+    /// Konvertiert die 2D-Arrays in Strings und sendet sie an /add-sudoku.
     pub fn saveImpl(ptr: *anyopaque, sudoku: *const Sudoku) anyerror!void {
-        const self: *CsvStorage = @ptrCast(@alignCast(ptr));
+        const self: *NetworkStorage = @ptrCast(@alignCast(ptr));
 
         var grid_buf: [81]u8 = undefined;
         var sol_buf: [81]u8 = undefined;
@@ -63,7 +72,11 @@ pub const CsvStorage = struct {
             }
         }
 
-        const diff_name = if (empty_cells <= 20) "beginner" else if (empty_cells <= 35) "easy" else if (empty_cells <= 45) "medium" else if (empty_cells <= 50) "hard" else "expert";
+        const diff_name = if (empty_cells <= 20) "beginner" 
+                          else if (empty_cells <= 35) "easy" 
+                          else if (empty_cells <= 45) "medium" 
+                          else if (empty_cells <= 50) "hard" 
+                          else "expert";
 
         const full_url = try std.fmt.allocPrint(self.allocator, "{s}/add-sudoku", .{self.server_url});
         defer self.allocator.free(full_url);
@@ -82,9 +95,7 @@ pub const CsvStorage = struct {
         var header_buffer: [1024]u8 = undefined;
         var req = try client.open(.POST, uri, .{ 
             .server_header_buffer = &header_buffer,
-            .headers = .{
-                .content_type = .{ .override = "application/json" },
-            },
+            .headers = .{ .content_type = .{ .override = "application/json" } },
         });
         defer req.deinit();
 
@@ -97,7 +108,9 @@ pub const CsvStorage = struct {
         if (req.response.status != .ok) return error.UploadFailed;
     }
 
-    pub fn fetchSudoku(self: *CsvStorage, difficulty: []const u8, user_id: i32) !?Sudoku {
+    /// Holt ein neues Sudoku vom Server. Nutzt die User-ID, damit der Server
+    /// nur Rätsel schickt, die dieser spezielle User noch nicht gelöst hat.
+    pub fn fetchSudoku(self: *NetworkStorage, difficulty: []const u8, user_id: i32) !?Sudoku {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
@@ -112,6 +125,7 @@ pub const CsvStorage = struct {
         try req.finish();
         try req.wait();
 
+        // Wenn der Server 404 zurückgibt (kein Sudoku gefunden), geben wir null zurück.
         if (req.response.status != .ok) return null;
 
         const body = try req.reader().readAllAlloc(self.allocator, 8192);
@@ -127,6 +141,7 @@ pub const CsvStorage = struct {
         var sudoku = Sudoku.init(self.allocator);
         sudoku.id = parsed.value.id; 
 
+        // String zurück in 2D-Grid konvertieren
         for (0..81) |i| {
             const row = i / 9;
             const col = i % 9;
@@ -137,7 +152,8 @@ pub const CsvStorage = struct {
         return sudoku;
     }
 
-    pub fn markAsComplete(self: *CsvStorage, user_id: i32, sudoku_id: i32) !void {
+    /// Markiert ein Sudoku in der m:n Tabelle (user_progress) als erledigt.
+    pub fn markAsComplete(self: *NetworkStorage, user_id: i32, sudoku_id: i32) !void {
         var client = std.http.Client{ .allocator = self.allocator };
         defer client.deinit();
 
@@ -152,8 +168,10 @@ pub const CsvStorage = struct {
         defer self.allocator.free(payload);
 
         var server_header_buffer: [4096]u8 = undefined;
-
-        var req = try client.open(.POST, uri, .{ .server_header_buffer = &server_header_buffer });
+        var req = try client.open(.POST, uri, .{ 
+            .server_header_buffer = &server_header_buffer,
+            .headers = .{ .content_type = .{ .override = "application/json" } },
+        });
         defer req.deinit();
 
         req.transfer_encoding = .{ .content_length = payload.len };
@@ -161,5 +179,7 @@ pub const CsvStorage = struct {
         try req.writeAll(payload);
         try req.finish();
         try req.wait();
+        
+        if (req.response.status != .ok) return error.MarkCompleteFailed;
     }
 };

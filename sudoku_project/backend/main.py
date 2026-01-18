@@ -1,11 +1,9 @@
 import sqlite3
 import os
 import uvicorn
-import random
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
-from typing import Optional
 
 app = FastAPI()
 
@@ -18,7 +16,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Pfad zur Datenbank im aktuellen Verzeichnis
+# Pfad zur Datenbank
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SQLITE_PATH = os.path.join(BASE_DIR, "sudoku.db")
 
@@ -34,10 +32,19 @@ class SudokuData(BaseModel):
     solution: str
 
 class HelpRequest(BaseModel):
-    user_id: int        # Hinzugefügt
+    user_id: int
     username: str
     current_grid: str
     solution: str
+
+class ProgressUpdate(BaseModel):
+    user_id: int
+    sudoku_id: int
+
+# Neues Modell für die Web-Anmeldung (Post-Body für index.html)
+class WebLoginRequest(BaseModel):
+    username: str
+    password: str
 
 # --- DATENBANK FUNKTIONEN ---
 
@@ -50,14 +57,12 @@ def init_sqlite():
     db = get_db_connection()
     cursor = db.cursor()
     
-    # User Tabelle
     cursor.execute('''CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE NOT NULL,
         password TEXT NOT NULL
     )''')
 
-    # Sudoku Pool
     cursor.execute('''CREATE TABLE IF NOT EXISTS sudokus (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         grid TEXT NOT NULL,
@@ -65,7 +70,6 @@ def init_sqlite():
         difficulty TEXT NOT NULL
     )''')
 
-    # Fortschritt (Wer hat was gelöst)
     cursor.execute('''CREATE TABLE IF NOT EXISTS user_progress (
         user_id INTEGER,
         sudoku_id INTEGER,
@@ -79,8 +83,8 @@ def init_sqlite():
     db.close()
     print("SQLite Datenbank initialisiert.")
 
+# --- API ENDPUNKTE ---
 
-# Registrierung
 @app.post("/register")
 async def register(data: UserAuth):
     db = get_db_connection()
@@ -94,7 +98,6 @@ async def register(data: UserAuth):
     finally:
         db.close()
 
-# Login
 @app.post("/login")
 async def login(data: UserAuth):
     db = get_db_connection()
@@ -108,7 +111,6 @@ async def login(data: UserAuth):
     else:
         raise HTTPException(status_code=401, detail="Falsche Logindaten")
 
-# Sudoku zum Pool hinzufügen (von Zig)
 @app.post("/add-sudoku")
 async def add_sudoku(data: SudokuData):
     db = get_db_connection()
@@ -122,14 +124,11 @@ async def add_sudoku(data: SudokuData):
     db.close()
     return {"status": "ok", "id": new_id}
 
-# Ein Sudoku holen (Zufällig nach Schwierigkeit)
 @app.get("/get-sudoku/{diff}")
 async def get_sudoku(diff: str, user_id: int = None):
     db = get_db_connection()
     cursor = db.cursor()
-    
     if user_id:
-        # Finde ein Sudoku, das NICHT in user_progress für diesen User steht
         query = """
             SELECT * FROM sudokus 
             WHERE difficulty = ? 
@@ -142,12 +141,27 @@ async def get_sudoku(diff: str, user_id: int = None):
     
     row = cursor.fetchone()
     db.close()
-    
     if row:
         return dict(row)
     raise HTTPException(status_code=404, detail="Keine neuen Rätsel verfügbar.")
 
-# Hilfe-Session (Teilen für Web)
+@app.post("/complete-sudoku")
+async def complete_sudoku(data: ProgressUpdate):
+    db = get_db_connection()
+    cursor = db.cursor()
+    try:
+        cursor.execute(
+            "INSERT OR IGNORE INTO user_progress (user_id, sudoku_id) VALUES (?, ?)",
+            (data.user_id, data.sudoku_id)
+        )
+        db.commit()
+        return {"status": "progress saved"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()
+
+# --- HILFE-LOGIK (Wird im RAM gehalten) ---
 active_sessions = {}
 
 @app.post("/share-sudoku")
@@ -157,40 +171,26 @@ async def share_sudoku(data: HelpRequest):
         "grid": data.current_grid,
         "solution": data.solution
     }
-    
-    print(f"ERFOLG: Hilfe-Session für {data.username} (ID: {data.user_id}) im Speicher hinterlegt.")
     return {"status": "success"}
 
-@app.get("/get-session/{username}")
-async def get_session(username: str):
-    if username in active_sessions:
-        return active_sessions[username]
-    raise HTTPException(status_code=404, detail="Keine Session")
-
-
-
-class ProgressUpdate(BaseModel):
-    user_id: int
-    sudoku_id: int
-
-@app.post("/complete-sudoku")
-async def complete_sudoku(data: ProgressUpdate):
+# NEU: Überarbeiteter Endpunkt für die Webseite mit Passwort-Check gegen SQLite
+@app.post("/get-session")
+async def get_session(req: WebLoginRequest):
+    # 1. Benutzer in der SQLite-Datenbank suchen und Passwort prüfen
     db = get_db_connection()
     cursor = db.cursor()
-    try:
-        # INSERT OR IGNORE verhindert Fehler, falls man ein Level doppelt löst
-        cursor.execute(
-            "INSERT OR IGNORE INTO user_progress (user_id, sudoku_id) VALUES (?, ?)",
-            (data.user_id, data.sudoku_id)
-        )
-        db.commit()
-        print(f"User {data.user_id} hat Sudoku {data.sudoku_id} gelöst!")
-        return {"status": "progress saved"}
-    except Exception as e:
-        print(f"Fehler beim Speichern des Fortschritts: {e}")
-        raise HTTPException(status_code=500, detail="SQL Fehler")
-    finally:
-        db.close()
+    cursor.execute("SELECT id FROM users WHERE username = ? AND password = ?", (req.username, req.password))
+    user = cursor.fetchone()
+    db.close()
+
+    if not user:
+        raise HTTPException(status_code=401, detail="Login fehlgeschlagen (Username/Passwort falsch)")
+
+    # 2. Prüfen, ob eine Hilfe-Session aktiv ist
+    if req.username in active_sessions:
+        return active_sessions[req.username]
+    
+    raise HTTPException(status_code=404, detail="Keine Hilfe-Session aktiv. Drücke im Spiel auf 'Hilfe'.")
 
 # --- START ---
 
