@@ -2,19 +2,46 @@ const std = @import("std");
 const Sudoku = @import("sudoku.zig").Sudoku;
 const ray = @import("raylib");
 const NetworkStorage = @import("network_storage.zig").NetworkStorage;
+const builtin = @import("builtin");
 
 const GameState = enum { Login, Menu, DifficultySelect, Playing, Settings, Win, GameOver };
 const AuthMode = enum { Login, Register };
 
-fn openBrowser(url: []const u8) void {
-    var child = std.process.Child.init(&[_][]const u8{ "cmd", "/c", "start", url }, std.heap.page_allocator);
-    _ = child.spawn() catch {};
+const LoginResponse = struct {
+    user_id: i32,
+    username: ?[]const u8 = null,
+    token: ?[]const u8 = null,
+    last_sudoku_id: ?i32 = null,
+    current_state: ?[]const u8 = null,
+};
+
+fn saveToken(token: []const u8) !void {
+    const file = try std.fs.cwd().createFile("session.txt", .{});
+    defer file.close();
+    try file.writeAll(token);
+}
+
+fn loadToken(allocator: std.mem.Allocator) ?[]u8 {
+    const file = std.fs.cwd().openFile("session.txt", .{}) catch return null;
+    defer file.close();
+    const size = (file.stat() catch return null).size;
+    if (size == 0) return null;
+    const buffer = allocator.alloc(u8, size) catch return null;
+    const read = file.readAll(buffer) catch {
+        allocator.free(buffer);
+        return null;
+    };
+    return buffer[0..read];
+}
+
+fn deleteToken() void {
+    std.fs.cwd().deleteFile("session.txt") catch {};
 }
 
 pub fn main() !void {
     const screenWidth = 800;
     const screenHeight = 1000;
-    ray.initWindow(screenWidth, screenHeight, "Zig Sudoku Pro - Final Production");
+    ray.initWindow(screenWidth, screenHeight, "Zig Sudoku Pro - Cloud Sync");
     defer ray.closeWindow();
     ray.setTargetFPS(60);
 
@@ -38,8 +65,36 @@ pub fn main() !void {
     defer allocator.free(loggedInUser);
 
     var loggedInUserId: i32 = -1;
+    var savedSudokuId: ?i32 = null;
+    var savedGrid: ?[]u8 = null;
+    defer if (savedGrid) |g| allocator.free(g);
+
     var authMessage: ?[:0]const u8 = null;
-    const messageColor: ray.Color = ray.Color.red;
+
+    // --- AUTO LOGIN CHECK ---
+    if (loadToken(allocator)) |token| {
+        defer allocator.free(token);
+        if (performTokenLogin(allocator, token)) |res| {
+            // Wichtig: Da performTokenLogin nun duped, müssen wir die Resultate später aufräumen
+            defer if (res.token) |t| allocator.free(t);
+            defer if (res.username) |un| allocator.free(un);
+            defer if (res.current_state) |cs| allocator.free(cs);
+
+            loggedInUserId = res.user_id;
+            savedSudokuId = res.last_sudoku_id;
+            if (res.current_state) |cs| {
+                if (savedGrid) |old| allocator.free(old);
+                savedGrid = try allocator.dupe(u8, cs);
+            }
+            if (res.username) |un| {
+                allocator.free(loggedInUser);
+                loggedInUser = try allocator.dupe(u8, un);
+            }
+            currentState = .Menu;
+        } else |_| {
+            deleteToken(); // Token war ungültig
+        }
+    }
 
     var noteMode = false;
     var highlightScope = true;
@@ -48,10 +103,12 @@ pub fn main() !void {
     var selectedCol: usize = 0;
     var maxLives: i32 = 3;
     var currentLives: i32 = 3;
+    var showHelpTimer: f32 = 0;
 
     while (!ray.windowShouldClose()) {
         const mousePos = ray.getMousePosition();
         const clicked = ray.isMouseButtonPressed(.left);
+        if (showHelpTimer > 0) showHelpTimer -= ray.getFrameTime();
 
         if (currentState == .Login) {
             var key = ray.getCharPressed();
@@ -87,35 +144,49 @@ pub fn main() !void {
         switch (currentState) {
             .Login => {
                 drawTextCentered(if (currentAuthMode == .Login) "ANMELDEN" else "REGISTRIEREN", 80, 50, ray.Color.black);
-                if (authMessage) |msg| drawTextCentered(msg, 140, 25, messageColor);
+                if (authMessage) |msg| drawTextCentered(msg, 140, 25, ray.Color.red);
+
                 ray.drawText("Benutzername:", 250, 215, 20, ray.Color.dark_gray);
                 const uCol = if (activeField == 0) ray.Color.blue else ray.Color.light_gray;
                 ray.drawRectangleLinesEx(.{ .x = 250, .y = 240, .width = 300, .height = 50 }, 3, uCol);
                 ray.drawText(&usernameInput, 260, 250, 30, ray.Color.black);
+
                 ray.drawText("Passwort:", 250, 325, 20, ray.Color.dark_gray);
                 const pCol = if (activeField == 1) ray.Color.blue else ray.Color.light_gray;
                 ray.drawRectangleLinesEx(.{ .x = 250, .y = 350, .width = 300, .height = 50 }, 3, pCol);
                 var stars = [_:0]u8{'*'} ** 32;
                 stars[passwordLen] = 0;
                 if (passwordLen > 0) ray.drawText(&stars, 260, 360, 30, ray.Color.black);
+
                 if (drawButton("BESTÄTIGEN", 250, 460, 300, 70, mousePos, clicked) or ray.isKeyPressed(.enter)) {
                     const u = usernameInput[0..usernameLen];
                     const p = passwordInput[0..passwordLen];
                     if (currentAuthMode == .Login) {
-                        if (performLogin(allocator, u, p)) |id| {
-                            loggedInUserId = id;
+                        if (performLogin(allocator, u, p)) |res| {
+                            // Aufräumen der temporären Strings aus performLogin am Ende des Blocks
+                            defer if (res.token) |t| allocator.free(t);
+                            defer if (res.username) |un| allocator.free(un);
+                            defer if (res.current_state) |cs| allocator.free(cs);
+
+                            loggedInUserId = res.user_id;
+                            savedSudokuId = res.last_sudoku_id;
+                            if (res.token) |t| saveToken(t) catch {};
+                            if (res.current_state) |cs| {
+                                if (savedGrid) |old| allocator.free(old);
+                                savedGrid = try allocator.dupe(u8, cs);
+                            }
                             allocator.free(loggedInUser);
-                            loggedInUser = allocator.dupe(u8, u) catch try allocator.dupe(u8, "User");
+                            loggedInUser = try allocator.dupe(u8, u);
                             currentState = .Menu;
                         } else |_| {
                             authMessage = "Login fehlgeschlagen!";
                         }
                     } else {
                         if (performRegister(allocator, u, p)) |_| {
-                            authMessage = "Erfolgreich!";
+                            authMessage = "Erfolgreich registriert!";
                             currentAuthMode = .Login;
                         } else |_| {
-                            authMessage = "Fehler!";
+                            authMessage = "Registrierung fehlgeschlagen!";
                         }
                     }
                 }
@@ -123,33 +194,54 @@ pub fn main() !void {
             },
             .Menu => {
                 drawTextCentered(ray.textFormat("Hallo, %s!", .{loggedInUser.ptr}), 100, 50, ray.Color.black);
-                if (drawButton("START", 250, 300, 300, 80, mousePos, clicked)) currentState = .DifficultySelect;
-                if (drawButton("OPTIONEN", 250, 410, 300, 80, mousePos, clicked)) currentState = .Settings;
-                if (drawButton("LOGOUT", 250, 550, 300, 80, mousePos, clicked)) currentState = .Login;
+                const btnWidth = 400;
+                const btnX = @divTrunc(800 - btnWidth, 2);
+
+                if (drawButton("NEUES SPIEL", btnX, 250, btnWidth, 80, mousePos, clicked)) currentState = .DifficultySelect;
+
+                if (savedGrid != null and savedSudokuId != null) {
+                    if (drawButton("FORTSETZEN", btnX, 350, btnWidth, 80, mousePos, clicked)) {
+                        if (networkStorage.fetchSudokuById(savedSudokuId.?) catch null) |fetched| {
+                            game.deinit();
+                            game = fetched;
+                            for (0..81) |i| {
+                                game.cells[i / 9][i % 9] = savedGrid.?[i] - '0';
+                            }
+                            currentLives = if (maxLives == 0) 999 else maxLives;
+                            currentState = .Playing;
+                        }
+                    }
+                }
+
+                if (drawButton("OPTIONEN", btnX, 450, btnWidth, 80, mousePos, clicked)) currentState = .Settings;
+
+                if (drawButton("LOGOUT", btnX, 600, btnWidth, 80, mousePos, clicked)) {
+                    deleteToken();
+                    currentState = .Login;
+                    if (savedGrid) |g| allocator.free(g);
+                    savedGrid = null;
+                    savedSudokuId = null;
+                }
             },
             .DifficultySelect => {
                 drawTextCentered("SCHWIERIGKEIT WÄHLEN", 80, 45, ray.Color.black);
                 const diff_names_api = [_][]const u8{ "beginner", "easy", "medium", "hard", "expert" };
                 const diff_labels = [_][:0]const u8{ "Beginner", "Leicht", "Medium", "Schwer", "Experte" };
-                const holes = [_]u8{ 20, 35, 45, 55, 57 };
+                const holes = [_]u8{ 20, 35, 45, 55, 62 };
 
                 for (diff_labels, holes, 0..) |name, h, i| {
                     if (drawButton(name, 250, 180 + @as(i32, @intCast(i)) * 95, 300, 75, mousePos, clicked)) {
                         const api_name = diff_names_api[i];
-
-                        // Versuche vom Server zu laden
                         if (networkStorage.fetchSudoku(api_name, loggedInUserId) catch null) |fetched| {
                             game.deinit();
                             game = fetched;
                         } else {
-                            // Wenn leer, generiere und schicke an DB über Interface
                             game.generate(h) catch {};
                             var storage_interface = networkStorage.storage();
-                            storage_interface.save(&game) catch |err| {
-                                std.debug.print("Upload der Generierung fehlgeschlagen: {}\n", .{err});
-                            };
+                            storage_interface.save(&game) catch {};
                         }
-
+                        if (savedGrid) |g| allocator.free(g);
+                        savedGrid = null;
                         currentLives = if (maxLives == 0) 999 else maxLives;
                         currentState = .Playing;
                     }
@@ -159,23 +251,79 @@ pub fn main() !void {
                 drawTextCentered("EINSTELLUNGEN", 80, 60, ray.Color.black);
                 if (drawButton(if (highlightScope) "HILFSLINIEN: AN" else "HILFSLINIEN: AUS", 150, 200, 500, 80, mousePos, clicked)) highlightScope = !highlightScope;
                 if (drawButton(if (highlightSameNumbers) "ZAHLEN-HIGHLIGHT: AN" else "ZAHLEN-HIGHLIGHT: AUS", 150, 300, 500, 80, mousePos, clicked)) highlightSameNumbers = !highlightSameNumbers;
+
                 const livesText = if (maxLives == 0) "Leben: INF" else ray.textFormat("Leben: %d", .{maxLives});
-                if (drawButton("-", 150, 450, 80, 80, mousePos, clicked)) {
-                    if (maxLives > 1) maxLives -= 1;
-                }
-                drawTextCentered(livesText, 475, 40, ray.Color.black);
-                if (drawButton("+", 570, 450, 80, 80, mousePos, clicked)) {
-                    if (maxLives < 9) maxLives += 1;
-                }
-                if (drawButton("UNENDLICH", 250, 560, 300, 60, mousePos, clicked)) {
-                    maxLives = 0;
-                }
+                if (drawButton("-", 150, 450, 80, 80, mousePos, clicked)) if (maxLives > 1) {
+                    maxLives -= 1;
+                };
+                drawTextCentered(livesText, 450, 40, ray.Color.black);
+                if (drawButton("+", 570, 450, 80, 80, mousePos, clicked)) if (maxLives < 9) {
+                    maxLives += 1;
+                };
+
                 if (drawButton("ZURÜCK", 250, 720, 300, 80, mousePos, clicked)) currentState = .Menu;
             },
             .Playing => {
-                if (drawButton("MENÜ", 20, 20, 120, 50, mousePos, clicked)) currentState = .Menu;
+                if (drawButton("MENÜ", 20, 20, 120, 50, mousePos, clicked) or ray.isKeyPressed(.escape)) {
+                    var gb: [81]u8 = undefined;
+                    for (0..9) |r| {
+                        for (0..9) |c| {
+                            const v = game.cells[r][c];
+                            gb[r * 9 + c] = if (v == 0) '0' else v + '0';
+                        }
+                    }
+                    if (savedGrid) |old| allocator.free(old);
+                    savedGrid = try allocator.dupe(u8, &gb);
+                    savedSudokuId = game.id;
+                    currentState = .Menu;
+                }
+
                 const livesDisp = if (maxLives == 0) "Leben: INF" else ray.textFormat("Leben: %d", .{currentLives});
                 ray.drawText(livesDisp, 600, 30, 35, if (currentLives <= 1 and maxLives != 0) ray.Color.red else ray.Color.black);
+
+                const gridY = 110;
+                const cellSize = 80;
+                drawBackgroundEffects(&game, 40, gridY, cellSize, selectedRow, selectedCol, highlightScope, highlightSameNumbers);
+                drawGrid(40, gridY, cellSize);
+                drawNumbersAndNotes(&game, 40, gridY, cellSize);
+
+                const uiStartY = gridY + (9 * cellSize) + 40;
+                const screenCenterX = 400;
+
+                if (drawButton("HILFE", screenCenterX - 100, uiStartY, 200, 60, mousePos, clicked)) {
+                    showHelpTimer = 2.0;
+                    var gb: [81]u8 = undefined;
+                    var sol_b: [81]u8 = undefined;
+                    for (0..9) |r| {
+                        for (0..9) |c| {
+                            const v = game.cells[r][c];
+                            gb[r * 9 + c] = if (v == 0) '0' else v + '0';
+                            sol_b[r * 9 + c] = game.solution[r][c] + '0';
+                        }
+                    }
+
+                    networkStorage.shareForHelp(loggedInUserId, loggedInUser, &gb, &sol_b) catch {};
+
+                    const url = "http://localhost:8080/";
+                    if (builtin.os.tag == .windows) {
+                        _ = std.process.Child.run(.{ .allocator = allocator, .argv = &[_][]const u8{ "cmd", "/c", "start", url } }) catch {};
+                    } else if (builtin.os.tag == .macos) {
+                        _ = std.process.Child.run(.{ .allocator = allocator, .argv = &[_][]const u8{ "open", url } }) catch {};
+                    } else {
+                        _ = std.process.Child.run(.{ .allocator = allocator, .argv = &[_][]const u8{ "xdg-open", url } }) catch {};
+                    }
+                }
+
+                if (showHelpTimer > 0) {
+                    const is_correct = game.cells[selectedRow][selectedCol] == game.solution[selectedRow][selectedCol];
+                    const help_msg = if (game.cells[selectedRow][selectedCol] == 0) "Feld ist leer" else if (is_correct) "Korrekt!" else "Falsch!";
+                    const msgWidth = ray.measureText(help_msg, 20);
+                    ray.drawText(help_msg, screenCenterX - @divTrunc(msgWidth, 2), uiStartY - 25, 20, if (is_correct) ray.Color.green else ray.Color.red);
+                }
+
+                const noteText = if (noteMode) "MODUS: NOTIZEN (Leertaste)" else "MODUS: ZAHLEN (Leertaste)";
+                const textWidth = ray.measureText(noteText, 24);
+                ray.drawText(noteText, screenCenterX - @divTrunc(textWidth, 2), uiStartY + 80, 24, if (noteMode) ray.Color.orange else ray.Color.dark_gray);
 
                 if (ray.isKeyPressed(.space)) noteMode = !noteMode;
                 if (ray.isKeyPressed(.right) and selectedCol < 8) selectedCol += 1;
@@ -192,58 +340,33 @@ pub fn main() !void {
                             game.notes[selectedRow][selectedCol][val] = !game.notes[selectedRow][selectedCol][val];
                         } else {
                             game.setCell(selectedRow, selectedCol, val);
-
                             if (game.checkInput(selectedRow, selectedCol, val)) {
-                                for (0..9) |i| {
-                                    game.notes[selectedRow][i][val] = false;
-                                    game.notes[i][selectedCol][val] = false;
-                                }
-                                const bR = (selectedRow / 3) * 3;
-                                const bC = (selectedCol / 3) * 3;
-                                for (0..3) |r| {
-                                    for (0..3) |c| {
-                                        game.notes[bR + r][bC + c][val] = false;
+                                var gb: [81]u8 = undefined;
+                                for (0..9) |r| {
+                                    for (0..9) |c| {
+                                        const cv = game.cells[r][c];
+                                        gb[r * 9 + c] = if (cv == 0) '0' else cv + '0';
                                     }
                                 }
+                                networkStorage.saveLiveProgress(loggedInUserId, game.id, &gb) catch {};
                             } else {
                                 if (maxLives > 0) currentLives -= 1;
                                 if (currentLives <= 0) currentState = .GameOver;
-                            }
-
-                            if (game.isFinished()) {
-                                // Markiere als erledigt
-                                networkStorage.markAsComplete(loggedInUserId, game.id) catch {};
-                                currentState = .Win;
                             }
                         }
                     }
                     if (ray.isKeyPressed(.backspace)) game.setCell(selectedRow, selectedCol, 0);
                 }
 
-                const gridY = 100;
-                const cellSize = 80;
-                drawBackgroundEffects(&game, 40, gridY, cellSize, selectedRow, selectedCol, highlightScope, highlightSameNumbers);
-                drawGrid(40, gridY, cellSize);
-                drawNumbersAndNotes(&game, 40, gridY, cellSize);
-
-                const uiStartY = gridY + (9 * cellSize) + 40;
-                const mLabel = if (noteMode) "MODUS: [NOTIZEN]" else "MODUS: [ZAHLEN]";
-                drawTextCentered(mLabel, uiStartY, 35, if (noteMode) ray.Color.orange else ray.Color.blue);
-
-                if (drawButton("HILFE", 250, uiStartY + 60, 300, 50, mousePos, clicked)) {
-                    openBrowser("http://localhost:8080/");
-                    var cb: [81]u8 = undefined;
-                    var sb: [81]u8 = undefined;
-                    for (0..9) |r| {
-                        for (0..9) |c| {
-                            cb[r * 9 + c] = if (game.cells[r][c] == 0) '0' else game.cells[r][c] + '0';
-                            sb[r * 9 + c] = game.solution[r][c] + '0';
-                        }
-                    }
-                    networkStorage.shareSession(loggedInUserId, loggedInUser, &cb, &sb) catch {};
+                if (game.isFinished()) {
+                    networkStorage.markAsComplete(loggedInUserId, game.id) catch {};
+                    if (savedGrid) |g| allocator.free(g);
+                    savedGrid = null;
+                    savedSudokuId = null;
+                    currentState = .Win;
                 }
             },
-            else => {
+            .Win, .GameOver => {
                 drawTextCentered(if (currentState == .Win) "SIEG!" else "GAME OVER", 400, 70, if (currentState == .Win) ray.Color.green else ray.Color.red);
                 if (drawButton("ZUM MENÜ", 250, 550, 300, 80, mousePos, clicked)) currentState = .Menu;
             },
@@ -252,7 +375,82 @@ pub fn main() !void {
     }
 }
 
-// --- HELFER FUNKTIONEN ---
+fn performLogin(a: std.mem.Allocator, u: []const u8, p: []const u8) !LoginResponse {
+    var client = std.http.Client{ .allocator = a };
+    defer client.deinit();
+    const uri = try std.Uri.parse("http://127.0.0.1:8000/login");
+    const payload = try std.json.stringifyAlloc(a, .{ .username = u, .password = p }, .{});
+    defer a.free(payload);
+    var h_buf: [4096]u8 = undefined;
+    var req = try client.open(.POST, uri, .{ .server_header_buffer = &h_buf });
+    defer req.deinit();
+    req.transfer_encoding = .{ .content_length = payload.len };
+    try req.send();
+    try req.writeAll(payload);
+    try req.finish();
+    try req.wait();
+    if (req.response.status != .ok) return error.HttpError;
+    const body = try req.reader().readAllAlloc(a, 8192);
+    defer a.free(body);
+
+    const parsed = try std.json.parseFromSlice(LoginResponse, a, body, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit(); // Behebt das Leak der internen Arena
+
+    return LoginResponse{
+        .user_id = parsed.value.user_id,
+        // Wir müssen Strings kopieren, da parsed.deinit() sie sonst löscht
+        .token = if (parsed.value.token) |t| try a.dupe(u8, t) else null,
+        .username = if (parsed.value.username) |un| try a.dupe(u8, un) else null,
+        .last_sudoku_id = parsed.value.last_sudoku_id,
+        .current_state = if (parsed.value.current_state) |cs| try a.dupe(u8, cs) else null,
+    };
+}
+
+fn performTokenLogin(a: std.mem.Allocator, token: []const u8) !LoginResponse {
+    var client = std.http.Client{ .allocator = a };
+    defer client.deinit();
+    const uri = try std.Uri.parse("http://127.0.0.1:8000/token-login");
+    const payload = try std.json.stringifyAlloc(a, .{ .token = token }, .{});
+    defer a.free(payload);
+    var h_buf: [4096]u8 = undefined;
+    var req = try client.open(.POST, uri, .{ .server_header_buffer = &h_buf });
+    defer req.deinit();
+    req.transfer_encoding = .{ .content_length = payload.len };
+    try req.send();
+    try req.writeAll(payload);
+    try req.finish();
+    try req.wait();
+    if (req.response.status != .ok) return error.HttpError;
+    const body = try req.reader().readAllAlloc(a, 8192);
+    defer a.free(body);
+
+    const parsed = try std.json.parseFromSlice(LoginResponse, a, body, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit(); // Behebt das Leak
+
+    return LoginResponse{
+        .user_id = parsed.value.user_id,
+        .token = if (parsed.value.token) |t| try a.dupe(u8, t) else null,
+        .username = if (parsed.value.username) |un| try a.dupe(u8, un) else null,
+        .last_sudoku_id = parsed.value.last_sudoku_id,
+        .current_state = if (parsed.value.current_state) |cs| try a.dupe(u8, cs) else null,
+    };
+}
+
+fn performRegister(a: std.mem.Allocator, u: []const u8, p: []const u8) !void {
+    var client = std.http.Client{ .allocator = a };
+    defer client.deinit();
+    const uri = try std.Uri.parse("http://127.0.0.1:8000/register");
+    const payload = try std.json.stringifyAlloc(a, .{ .username = u, .password = p }, .{});
+    defer a.free(payload);
+    var h_buf: [4096]u8 = undefined;
+    var req = try client.open(.POST, uri, .{ .server_header_buffer = &h_buf });
+    defer req.deinit();
+    req.transfer_encoding = .{ .content_length = payload.len };
+    try req.send();
+    try req.writeAll(payload);
+    try req.finish();
+    try req.wait();
+}
 
 fn drawGrid(offX: i32, offY: i32, cellSize: i32) void {
     for (0..10) |i| {
@@ -292,7 +490,7 @@ fn drawNumbersAndNotes(game: *Sudoku, offX: i32, offY: i32, cS: i32) void {
             if (v != 0) {
                 var col = ray.Color.black;
                 if (game.initial_cells[r][c] == 0) {
-                    if (v == game.solution[r][c]) col = ray.Color.dark_blue else col = ray.Color.red;
+                    col = if (v == game.solution[r][c]) ray.Color.dark_blue else ray.Color.red;
                 }
                 ray.drawText(ray.textFormat("%d", .{v}), x + 25, y + 15, 55, col);
             } else {
@@ -322,42 +520,4 @@ fn drawButton(text: [:0]const u8, x: i32, y: i32, w: i32, h: i32, mouse: ray.Vec
 fn drawTextCentered(text: [:0]const u8, y: i32, size: i32, col: ray.Color) void {
     const w = ray.measureText(text, size);
     ray.drawText(text, @divTrunc(800 - w, 2), y, size, col);
-}
-
-fn performLogin(a: std.mem.Allocator, u: []const u8, p: []const u8) !i32 {
-    var client = std.http.Client{ .allocator = a };
-    defer client.deinit();
-    const uri = try std.Uri.parse("http://127.0.0.1:8000/login");
-    const payload = try std.json.stringifyAlloc(a, .{ .username = u, .password = p }, .{});
-    defer a.free(payload);
-    var h_buf: [4096]u8 = undefined;
-    var req = try client.open(.POST, uri, .{ .server_header_buffer = &h_buf });
-    defer req.deinit();
-    req.transfer_encoding = .{ .content_length = payload.len };
-    try req.send();
-    try req.writeAll(payload);
-    try req.finish();
-    try req.wait();
-    if (req.response.status != .ok) return error.Fail;
-    const body = try req.reader().readAllAlloc(a, 4096);
-    defer a.free(body);
-    const parsed = try std.json.parseFromSlice(struct { user_id: i32 }, a, body, .{ .ignore_unknown_fields = true });
-    defer parsed.deinit();
-    return parsed.value.user_id;
-}
-
-fn performRegister(a: std.mem.Allocator, u: []const u8, p: []const u8) !void {
-    var client = std.http.Client{ .allocator = a };
-    defer client.deinit();
-    const uri = try std.Uri.parse("http://127.0.0.1:8000/register");
-    const payload = try std.json.stringifyAlloc(a, .{ .username = u, .password = p }, .{});
-    defer a.free(payload);
-    var h_buf: [4096]u8 = undefined;
-    var req = try client.open(.POST, uri, .{ .server_header_buffer = &h_buf });
-    defer req.deinit();
-    req.transfer_encoding = .{ .content_length = payload.len };
-    try req.send();
-    try req.writeAll(payload);
-    try req.finish();
-    try req.wait();
 }
